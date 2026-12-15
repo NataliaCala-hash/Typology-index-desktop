@@ -108,12 +108,12 @@
     }
 
     #sidebar {
-      width: 252px;
+      width: 254px;
       flex-shrink: 0;
       display: flex;
       flex-direction: column;
       padding: 0;
-      gap: 5px;
+      gap: 4px;
       border-radius: 8px 8px 6px 6px;
       border: 2px solid var(--sidebar-border);
       background: var(--sidebar-bg);
@@ -124,7 +124,7 @@
     #sidebar h1 {
       font-size: 14.5px;
       font-weight: 700;
-      margin: 0 0 4px 0;
+      margin: 0 0 2px 0;
       padding: 9px 12px;
       letter-spacing: 0.3px;
       color: #ffffff;
@@ -137,8 +137,8 @@
     }
 
     .aero-clipart-strip {
-      margin: 0 8px 4px;
-      padding: 6px 9px;
+      margin: 0 8px 3px;
+      padding: 5px 9px;
       border-radius: 6px;
       background: linear-gradient(180deg, rgba(255, 255, 255, 0.25) 0%, rgba(255, 255, 255, 0.08) 100%);
       border: 1px solid rgba(255, 255, 255, 0.42);
@@ -157,10 +157,10 @@
       color: var(--nav-btn-text);
       border: 1px solid var(--nav-btn-border);
       text-align: left;
-      padding: 6px 10px;
+      padding: 5.5px 10px;
       border-radius: 5px;
       font-family: inherit;
-      font-size: 12.5px;
+      font-size: 12.2px;
       font-weight: 700;
       cursor: pointer;
       display: flex;
@@ -178,14 +178,14 @@
     }
 
     .nav-label-wrap { display: inline-flex; align-items: center; gap: 7px; }
-    .clip-ico { font-size: 15px; line-height: 1; }
+    .clip-ico { font-size: 14px; line-height: 1; }
     .nav-badge {
       background: var(--pill-bg);
       color: var(--pill-text);
       border: 1px solid var(--pill-border);
-      padding: 1px 8px;
+      padding: 1px 7px;
       border-radius: 99px;
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 700;
     }
 
@@ -196,29 +196,29 @@
     }
 
     .sidebar-theme-box {
-      margin: 6px 8px 0;
-      padding: 8px 9px;
+      margin: 5px 8px 0;
+      padding: 7px 9px;
       border-radius: 6px;
       background: linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.08) 100%);
       border: 1px solid rgba(255, 255, 255, 0.45);
       display: flex;
       flex-direction: column;
-      gap: 5px;
+      gap: 4px;
     }
 
     .sidebar-theme-box label {
-      font-size: 11.5px;
+      font-size: 11px;
       font-weight: 700;
       color: #ffffff;
       text-shadow: 0 1px 2px rgba(0, 20, 65, 0.85);
     }
 
-    .sidebar-theme-box select { width: 100%; padding: 5px 7px; font-size: 12px; font-weight: 700; }
+    .sidebar-theme-box select { width: 100%; padding: 4px 7px; font-size: 11.5px; font-weight: 700; }
 
     #sidebar > div:last-child {
       margin-top: auto !important;
-      padding: 9px 11px !important;
-      font-size: 11.5px !important;
+      padding: 8px 11px !important;
+      font-size: 11px !important;
       font-weight: 700;
       color: #ffffff !important;
       text-shadow: 1px 1px 1px rgba(12, 54, 10, 0.85);
@@ -343,7 +343,7 @@
       background: var(--input-bg);
     }
 
-    textarea.mono, pre.mono { font-family: 'Consolas', 'Lucida Console', monospace; font-size: 12.5px; }
+    textarea.mono, pre.mono, .mono { font-family: 'Consolas', 'Lucida Console', monospace; font-size: 12.5px; }
 
     .btn {
       background: linear-gradient(180deg, #6ec1ff 0%, #1c7ef2 49%, #0c5ed4 51%, #2f8fff 100%);
@@ -416,24 +416,16 @@
     [data-theme="dark"] #workspace-view div[style*="background: #f1f5f9"],
     [data-theme="dark"] #workspace-view div[style*="background:#eff6ff"],
     [data-theme="dark"] #workspace-view div[style*="background: #eff6ff"],
-    [data-theme="dark"] #workspace-view div[style*="background:#fff"],
-    [data-theme="dark"] #workspace-view div[style*="background: #fff"],
     [data-theme="dark"] .modal-box .card[style*="background:#fff"],
     [data-theme="dark"] .modal-box .card[style*="background: #fff"],
     [data-theme="dark"] .modal-box .card[style*="background:#f8fafc"],
     [data-theme="dark"] .modal-box .card[style*="background: #f8fafc"],
     [data-theme="dark"] .modal-box .card[style*="background:#f1f5f9"],
     [data-theme="dark"] .modal-box .card[style*="background: #f1f5f9"],
-    [data-theme="dark"] .modal-box .card[style*="background:#eff6ff"],
-    [data-theme="dark"] .modal-box .card[style*="background: #eff6ff"],
     [data-theme="dark"] .modal-box div[style*="background:#f8fafc"],
     [data-theme="dark"] .modal-box div[style*="background: #f8fafc"],
     [data-theme="dark"] .modal-box div[style*="background:#f1f5f9"],
     [data-theme="dark"] .modal-box div[style*="background: #f1f5f9"],
-    [data-theme="dark"] .modal-box div[style*="background:#eff6ff"],
-    [data-theme="dark"] .modal-box div[style*="background: #eff6ff"],
-    [data-theme="dark"] .modal-box div[style*="background:#fff"],
-    [data-theme="dark"] .modal-box div[style*="background: #fff"],
     [data-theme="dark"] .modal-box div[style*="background:#e2e8f0"],
     [data-theme="dark"] .modal-box div[style*="background: #e2e8f0"] {
       background: var(--table-bg) !important;
@@ -482,7 +474,7 @@
 
     <div class="aero-clipart-strip">
       <span>🌐 Linguistic & Ontology OS</span>
-      <span>💿 v2.0</span>
+      <span>💿 v2.1</span>
     </div>
 
     <button class="nav-btn active" data-ws="library">
@@ -514,6 +506,9 @@
       <span class="nav-label-wrap"><span class="clip-ico">🗺️</span> 8. Worldbuilding</span>
       <span class="nav-badge" id="badge-worlds">0</span>
     </button>
+    <button class="nav-btn" data-ws="mathcat">
+      <span class="nav-label-wrap"><span class="clip-ico">∑</span> 9. Math & Category</span>
+    </button>
 
     <div class="sidebar-theme-box">
       <label for="theme-switcher">🎨 Interface Theme</label>
@@ -523,7 +518,7 @@
       </select>
     </div>
 
-    <div style="margin-top:auto;font-size:11.5px;color:#94a3b8;padding:8px;">
+    <div style="margin-top:auto;font-size:11px;color:#94a3b8;padding:8px;">
       <div id="save-status">🟢 Disk Sync: Ready</div>
       <div id="r-status">📊 R / RStudio: Checking...</div>
     </div>
@@ -544,18 +539,21 @@
     </header>
 
     <div id="ws-clipart-banner">
-      <span id="ws-clipart-desc">📁 Interdisciplinary Library • Auto-Categorized across Philosophy, Neuroscience/Psychology, Linguistics & Sociology/History/Anthropology</span>
+      <span id="ws-clipart-desc">📁 Interdisciplinary Library • Auto-Categorized across 7 Academic Domains</span>
       <span id="ws-clipart-icons" style="font-size:14px;letter-spacing:4px;">📂 📄 🏷️ 🖊️ 📑</span>
     </div>
 
     <main id="workspace-view"></main>
   </div>
 
+  <!-- Core Store, LaTeX & Runtimes -->
   <script src="app/studio_store.js"></script>
   <script src="app/studio_latex.js"></script>
   <script src="app/visual_tree_studio.js"></script>
   <script src="app/code_runner.js"></script>
   <script src="app/pdf_reader.js"></script>
+
+  <!-- Research & Office Studios -->
   <script src="app/studio_scholar.js"></script>
   <script src="app/studio_office.js"></script>
   <script src="app/studio_project.js"></script>
@@ -563,10 +561,22 @@
   <script src="app/studio_courses.js"></script>
   <script src="app/studio_onto.js"></script>
   <script src="app/visual_ontology_studio.js"></script>
+
+  <!-- Modular Knowledge Catalogs -->
+  <script src="app/catalog_languages.js"></script>
+  <script src="app/catalog_ontologies.js"></script>
+  <script src="app/catalog_features.js"></script>
+  <script src="app/catalog_semiotics.js"></script>
   <script src="app/knowledge_catalog.js"></script>
+
+  <!-- Terms, Worldbuilding, Math & Category Studios -->
   <script src="app/studio_terms.js"></script>
   <script src="app/visual_map_studio.js"></script>
   <script src="app/studio_worldbuilding.js"></script>
+  <script src="app/visual_math_studio.js"></script>
+  <script src="app/visual_category_studio.js"></script>
+
+  <!-- Main Application Shell -->
   <script src="app/studio_app.js"></script>
 </body>
 </html>

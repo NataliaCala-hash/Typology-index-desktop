@@ -4,7 +4,10 @@ window.StudioPdfReader = (() => {
     'Philosophy',
     'Neuroscience/Psychology',
     'Linguistics',
-    'Sociology/History/Anthropology'
+    'Sociology/History/Anthropology',
+    'Political Science & Economics',
+    'Mathematics & Physics',
+    'Computation & Data Science'
   ];
 
   function escHtml(str) {
@@ -91,7 +94,7 @@ window.StudioPdfReader = (() => {
                   <input id="pdf-new-page" type="number" min="1" value="1" style="width:100%;margin-top:3px;" />
                 </label>
                 <label style="font-size:12px;">Analytical Tag
-                  <input id="pdf-new-tag" placeholder="e.g. Alignment, Ontology, ERP..." style="width:100%;margin-top:3px;" />
+                  <input id="pdf-new-tag" placeholder="e.g. Alignment, Ontology, Econometrics..." style="width:100%;margin-top:3px;" />
                 </label>
               </div>
               <label style="display:block;font-size:12px;margin-bottom:8px;">Analytical Note

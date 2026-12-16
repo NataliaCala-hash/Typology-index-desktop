@@ -22,7 +22,11 @@
       "main.js",
       "preload.js",
       "web/**/*",
+      "scripts/**/*",
       "node_modules/**/*"
+    ],
+    "asarUnpack": [
+      "scripts/tts_generate.py"
     ],
     "mac": {
       "category": "public.app-category.education",

@@ -1,9 +1,112 @@
 // web/app/visual_tree_studio.js
 // Complete WYSIWYG Syntax Tree, HPSG AVM (Trees, Derivations & Grammatical Constraints),
-// Recursive <e,t> Semantic Type & Full CCG Combinator Studio
+// Recursive <e,t> Semantic Type, Full CCG Combinator & Mathematical Type Theory Studio
+// with Bidirectional LaTeX <-> Python Translation.
 window.VisualTreeStudio = (() => {
   let uidCounter = 1;
   const nextId = () => `node-${Date.now()}-${uidCounter++}`;
+
+  function getTT() {
+    if (window.TypeTheoryEngine) return window.TypeTheoryEngine;
+    return {
+      TYPE_TEMPLATES: {
+        pi_dep: {
+          label: 'Dependent Product (Pi: (x : A) -> B(x))',
+          context: 'x : A',
+          term: 'lam x => f(x)',
+          typeExpr: 'Pi(x : A). B(x)'
+        },
+        sigma_dep: {
+          label: 'Dependent Pair / Sigma ((x : A) * B(x))',
+          context: 'A : Type, B : A -> Type',
+          term: 'pair(a, b)',
+          typeExpr: 'Sigma(x : A). B(x)'
+        },
+        id_path: {
+          label: 'Identity / Path Type (Id_A(a, b) & refl)',
+          context: 'a : A, b : A',
+          term: 'refl(a)',
+          typeExpr: 'Id(A, a, b)'
+        },
+        j_elim: {
+          label: 'Path Induction / J-Eliminator',
+          context: 'C : (x : A) -> (y : A) -> Id(A, x, y) -> Type',
+          term: 'J(C, c_refl, a, b, p)',
+          typeExpr: 'C(a, b, p)'
+        }
+      },
+      toLatex: (spec = {}) => {
+        const ctx = String(spec.context || 'Γ').trim();
+        const term = String(spec.term || 't').trim();
+        const typ = String(spec.typeExpr || 'T').trim();
+        const typTex = typ
+          .replace(/\bPi\s*\(\s*([^:)]+)\s*:\s*([^)]+)\s*\)\s*\.?\s*(.+)$/i, '\\prod_{($1 : $2)} $3')
+          .replace(/\bSigma\s*\(\s*([^:)]+)\s*:\s*([^)]+)\s*\)\s*\.?\s*(.+)$/i, '\\sum_{($1 : $2)} $3')
+          .replace(/\bId\s*\(\s*([^,]+),\s*([^,]+),\s*([^)]+)\s*\)/i, '\\mathrm{Id}_{$1}($2, $3)')
+          .replace(/\bType_(\d+)\b/g, '\\mathcal{U}_{$1}')
+          .replace(/\bType\b/g, '\\mathcal{U}')
+          .replace(/->/g, '\\to ');
+        const termTex = term
+          .replace(/\blam\s+([a-zA-Z0-9_]+)\s*=>\s*(.+)$/i, '\\lambda $1.\\, $2')
+          .replace(/\brefl\s*\(\s*([^)]+)\s*\)/i, '\\mathrm{refl}_{$1}')
+          .replace(/\bfst\s*\(\s*([^)]+)\s*\)/i, '\\pi_1($1)')
+          .replace(/\bsnd\s*\(\s*([^)]+)\s*\)/i, '\\pi_2($1)');
+        return `${ctx} \\vdash ${termTex} : ${typTex}`;
+      },
+      toPython: (spec = {}) => {
+        const ctx = String(spec.context || 'Gamma').trim();
+        const term = String(spec.term || 't').trim();
+        const typ = String(spec.typeExpr || 'T').trim();
+        return `# Bidirectional Mathematical Type Theory Model (Python)\n# Context: ${ctx}\n# Judgment: (${term}) : (${typ})\n\nfrom dataclasses import dataclass\nfrom typing import Any, Callable\n\n@dataclass(frozen=True)\nclass PiType:\n    var_name: str\n    domain: Any\n    codomain_fn: Callable[[Any], Any]\n\n@dataclass(frozen=True)\nclass SigmaType:\n    var_name: str\n    fst_type: Any\n    snd_type_fn: Callable[[Any], Any]\n\n@dataclass(frozen=True)\nclass IdType:\n    carrier: Any\n    lhs: Any\n    rhs: Any\n\nSPEC = {\n    "context": ${JSON.stringify(ctx)},\n    "term": ${JSON.stringify(term)},\n    "typeExpr": ${JSON.stringify(typ)},\n}\n`;
+      },
+      parseFromLatexOrPython: (rawText, fallback = {}) => {
+        const txt = String(rawText || '').trim();
+        if (!txt) return { ...fallback };
+        const turnstileMatch = txt.match(/(.+?)\\vdash\s*(.+?)\s*:\s*(.+)$/);
+        if (turnstileMatch) {
+          const context = turnstileMatch[1].replace(/^\$+|\$+$/g, '').trim();
+          const term = turnstileMatch[2]
+            .replace(/\\lambda\s+([a-zA-Z0-9_]+)\.\s*\\?,?\s*/g, 'lam $1 => ')
+            .replace(/\\mathrm\{refl\}_\{([^}]+)\}/g, 'refl($1)')
+            .replace(/\\pi_1\(([^)]+)\)/g, 'fst($1)')
+            .replace(/\\pi_2\(([^)]+)\)/g, 'snd($1)')
+            .trim();
+          const typeExpr = turnstileMatch[3]
+            .replace(/\\prod_\{\(([^:]+)\s*:\s*([^)]+)\)\}\s*/g, 'Pi($1 : $2). ')
+            .replace(/\\sum_\{\(([^:]+)\s*:\s*([^)]+)\)\}\s*/g, 'Sigma($1 : $2). ')
+            .replace(/\\mathrm\{Id\}_\{([^}]+)\}\(([^,]+),\s*([^)]+)\)/g, 'Id($1, $2, $3)')
+            .replace(/\\mathcal\{U\}_\{(\d+)\}/g, 'Type_$1')
+            .replace(/\\mathcal\{U\}/g, 'Type')
+            .replace(/\\to/g, '->')
+            .replace(/\$+$/g, '')
+            .trim();
+          return { context, term, typeExpr };
+        }
+        const ctxPy = txt.match(/"context"\s*:\s*"([^"]*)"/);
+        const termPy = txt.match(/"term"\s*:\s*"([^"]*)"/);
+        const typPy = txt.match(/"typeExpr"\s*:\s*"([^"]*)"/);
+        if (ctxPy || termPy || typPy) {
+          return {
+            context: ctxPy ? ctxPy[1] : (fallback.context || 'Γ'),
+            term: termPy ? termPy[1] : (fallback.term || 't'),
+            typeExpr: typPy ? typPy[1] : (fallback.typeExpr || 'T')
+          };
+        }
+        return { ...fallback };
+      },
+      composeTypeJudgments: (leftSpec, rightSpec) => {
+        const rType = String(rightSpec?.typeExpr || '').trim();
+        const lType = String(leftSpec?.typeExpr || '').trim();
+        const arrowMatch = rType.match(/^([^-\s]+)\s*->\s*(.+)$/) || lType.match(/^([^-\s]+)\s*->\s*(.+)$/);
+        const composedType = arrowMatch ? arrowMatch[2].trim() : `Sigma(x : ${lType || 'A'}). ${rType || 'B'}`;
+        return {
+          context: leftSpec?.context || rightSpec?.context || 'Γ',
+          term: `app(${leftSpec?.term || 'f'}, ${rightSpec?.term || 'x'})`,
+          typeExpr: composedType
+        };
+      }
+    };
+  }
 
   // ==================== HPSG AVM DATA MODEL & HELPERS ====================
   function createDefaultAvm(typeName = 'sign', rows = []) {
@@ -12,7 +115,7 @@ window.VisualTreeStudio = (() => {
       tag: '',
       rows: rows.map((r) => ({
         attr: r.attr || 'ATTR',
-        valType: r.valType || 'atom', // 'atom' | 'list' | 'avm'
+        valType: r.valType || 'atom',
         value: r.value ?? '',
         tag: r.tag || '',
         subAvm: r.subAvm || null
@@ -78,11 +181,9 @@ window.VisualTreeStudio = (() => {
     }
     if (!L || !R) return { type: leftStr || rightStr || '', rule: '' };
 
-    // Functional Application (FA)
     if (L.kind === 'func' && semTypesEqual(L.arg, R)) return { type: formatSemType(L.res), rule: 'FA' };
     if (R.kind === 'func' && semTypesEqual(R.arg, L)) return { type: formatSemType(R.res), rule: 'FA' };
 
-    // Intensional Functional Application (IFA)
     if (L.kind === 'func' && L.arg.kind === 'func' && L.arg.arg.name === 's' && semTypesEqual(L.arg.res, R)) {
       return { type: formatSemType(L.res), rule: 'IFA' };
     }
@@ -90,12 +191,10 @@ window.VisualTreeStudio = (() => {
       return { type: formatSemType(R.res), rule: 'IFA' };
     }
 
-    // Predicate Modification (PM)
     if (semTypesEqual(L, R) && (formatSemType(L) === '<e,t>' || formatSemType(L) === '<s,<e,t>>')) {
       return { type: formatSemType(L), rule: 'PM' };
     }
 
-    // Function Composition (FC)
     if (L.kind === 'func' && R.kind === 'func' && semTypesEqual(L.arg, R.res)) {
       return { type: `<${formatSemType(R.arg)},${formatSemType(L.res)}>`, rule: 'FC' };
     }
@@ -238,7 +337,7 @@ window.VisualTreeStudio = (() => {
     return { category: '#CCG_ERR', rule: 'ERR' };
   }
 
-  // ==================== PRESETS (HPSG Trees, HPSG Derivations, HPSG Constraints, <e,t>, CCG) ====================
+  // ==================== PRESETS ====================
   const PRESETS = {
     'HPSG Sign Tree (Embedded AVMs + Structure Sharing)': () => ({
       id: nextId(),
@@ -250,6 +349,7 @@ window.VisualTreeStudio = (() => {
       word: '',
       index: '',
       triangle: false,
+      typeTheory: { context: 'Γ', term: 'app(sees(sandy), kim)', typeExpr: 'Prop' },
       avm: createDefaultAvm('hd-subj-ph', [
         {
           attr: 'SYNSEM|LOC|CAT',
@@ -272,6 +372,7 @@ window.VisualTreeStudio = (() => {
           word: 'Kim',
           index: '',
           triangle: false,
+          typeTheory: { context: 'Γ', term: 'kim', typeExpr: 'Entity' },
           avm: createDefaultAvm('synsem', [
             { attr: 'LOC|CAT|HEAD', valType: 'atom', value: 'noun[nom]', tag: '2' },
             { attr: 'LOC|CONT|INDEX', valType: 'atom', value: 'i' }
@@ -288,6 +389,7 @@ window.VisualTreeStudio = (() => {
           word: '',
           index: '',
           triangle: false,
+          typeTheory: { context: 'Γ', term: 'sees(sandy)', typeExpr: 'Entity -> Prop' },
           avm: createDefaultAvm('hd-comp-ph', [
             {
               attr: 'SYNSEM|LOC|CAT',
@@ -310,6 +412,7 @@ window.VisualTreeStudio = (() => {
               word: 'sees',
               index: '',
               triangle: false,
+              typeTheory: { context: 'Γ', term: 'sees', typeExpr: 'Entity -> Entity -> Prop' },
               avm: createDefaultAvm('word', [
                 { attr: 'HEAD', valType: 'atom', value: 'verb[fin]', tag: '1' },
                 { attr: 'VAL|SUBJ', valType: 'list', value: '< [2] NP >' },
@@ -327,6 +430,7 @@ window.VisualTreeStudio = (() => {
               word: 'Sandy',
               index: '',
               triangle: false,
+              typeTheory: { context: 'Γ', term: 'sandy', typeExpr: 'Entity' },
               avm: createDefaultAvm('synsem', [
                 { attr: 'HEAD', valType: 'atom', value: 'noun[acc]', tag: '3' },
                 { attr: 'CONT|INDEX', valType: 'atom', value: 'j' }
@@ -334,6 +438,59 @@ window.VisualTreeStudio = (() => {
               children: []
             }
           ]
+        }
+      ]
+    }),
+
+    'Martin-Löf Dependent Type Derivation (Π, Σ & Id)': () => ({
+      id: nextId(),
+      label: 'Pi-Intro: (x : A) -> B(x)',
+      semType: '<<e,t>,t>',
+      ccgCat: 'S',
+      rule: 'Π-Intro',
+      hpsgRole: 'Judgment',
+      word: 'lam x => body(x)',
+      index: '',
+      triangle: false,
+      typeTheory: { context: 'A : Type_0', term: 'lam x => body(x)', typeExpr: 'Pi(x : A). B(x)' },
+      avm: createDefaultAvm('pi-type', [
+        { attr: 'FORMER', valType: 'atom', value: 'Pi(x:A). B(x)' },
+        { attr: 'INTRO', valType: 'atom', value: 'lambda x. b' }
+      ]),
+      children: [
+        {
+          id: nextId(),
+          label: 'Sigma-Pair: (a, b)',
+          semType: 'e',
+          ccgCat: 'NP',
+          rule: 'Σ-Intro',
+          hpsgRole: 'Argument',
+          word: 'pair(a, b)',
+          index: '',
+          triangle: false,
+          typeTheory: { context: 'a : A, b : B(a)', term: 'pair(a, b)', typeExpr: 'Sigma(x : A). B(x)' },
+          avm: createDefaultAvm('sigma-type', [
+            { attr: 'FST', valType: 'atom', value: 'a : A' },
+            { attr: 'SND', valType: 'atom', value: 'b : B(a)' }
+          ]),
+          children: []
+        },
+        {
+          id: nextId(),
+          label: 'Id-Path: refl(a)',
+          semType: 't',
+          ccgCat: 'S',
+          rule: 'Id-Intro',
+          hpsgRole: 'Argument',
+          word: 'refl(a)',
+          index: '',
+          triangle: false,
+          typeTheory: { context: 'a : A', term: 'refl(a)', typeExpr: 'Id(A, a, a)' },
+          avm: createDefaultAvm('id-type', [
+            { attr: 'CARRIER', valType: 'atom', value: 'A' },
+            { attr: 'PATH', valType: 'atom', value: 'a =_A a' }
+          ]),
+          children: []
         }
       ]
     }),
@@ -349,6 +506,7 @@ window.VisualTreeStudio = (() => {
       index: '',
       triangle: false,
       isConstraintDiagram: true,
+      typeTheory: { context: 'M : headed-phrase', term: 'M|HEAD', typeExpr: 'H|HEAD' },
       avm: createDefaultAvm('headed-phrase', [
         { attr: 'SYNSEM|LOC|CAT|HEAD', valType: 'atom', value: '', tag: '1' },
         {
@@ -370,27 +528,11 @@ window.VisualTreeStudio = (() => {
           word: '',
           index: '',
           triangle: false,
+          typeTheory: { context: 'Γ', term: 'append(A, <1>)', typeExpr: 'List(Synsem)' },
           avm: createDefaultAvm('hd-comp-ph', [
             { attr: 'SYNSEM|LOC|CAT|VAL|COMPS', valType: 'list', value: '< >', tag: 'A' },
             { attr: 'HEAD-DTR|SYNSEM|LOC|CAT|VAL|COMPS', valType: 'list', value: '[A] ⊕ < [1] >' },
             { attr: 'NON-HEAD-DTRS', valType: 'list', value: '< [SYNSEM [1]] >' }
-          ]),
-          children: []
-        },
-        {
-          id: nextId(),
-          label: 'Language-Specific Case / Obviation Constraint',
-          semType: '',
-          ccgCat: '',
-          rule: 'Lexical / Phrasal Constraint',
-          hpsgRole: 'Constraint',
-          word: '',
-          index: '',
-          triangle: false,
-          avm: createDefaultAvm('direct-inverse-v', [
-            { attr: 'HEAD|VOICE', valType: 'atom', value: 'inverse' },
-            { attr: 'VAL|SUBJ', valType: 'list', value: '< NP[OBV +] >' },
-            { attr: 'VAL|COMPS', valType: 'list', value: '< NP[PROX +] >' }
           ]),
           children: []
         }
@@ -399,22 +541,27 @@ window.VisualTreeStudio = (() => {
 
     'Syntax + <e,t> Types (Transitive Clause)': () => ({
       id: nextId(), label: 'TP', semType: 't', ccgCat: 'S', rule: 'FA', hpsgRole: '', word: '', index: '', triangle: false,
+      typeTheory: { context: 'Γ', term: 'app(saw(pedro), maria)', typeExpr: 'Prop' },
       avm: createDefaultAvm('phrase', [{ attr: 'HEAD', valType: 'atom', value: 'verb[fin]' }]),
       children: [
         {
           id: nextId(), label: 'DP', semType: 'e', ccgCat: 'NP', rule: '', hpsgRole: '', word: 'Maria', index: '', triangle: false,
+          typeTheory: { context: 'Γ', term: 'maria', typeExpr: 'Entity' },
           avm: createDefaultAvm('word', [{ attr: 'HEAD', valType: 'atom', value: 'noun' }]), children: []
         },
         {
           id: nextId(), label: "T'", semType: '<e,t>', ccgCat: 'S\\NP', rule: 'FA', hpsgRole: '', word: '', index: '', triangle: false,
+          typeTheory: { context: 'Γ', term: 'saw(pedro)', typeExpr: 'Entity -> Prop' },
           avm: createDefaultAvm('phrase', [{ attr: 'HEAD', valType: 'atom', value: 'verb' }]),
           children: [
             {
               id: nextId(), label: 'V', semType: '<e,<e,t>>', ccgCat: '(S\\NP)/NP', rule: '', hpsgRole: '', word: 'saw', index: '', triangle: false,
+              typeTheory: { context: 'Γ', term: 'saw', typeExpr: 'Entity -> Entity -> Prop' },
               avm: createDefaultAvm('word', [{ attr: 'HEAD', valType: 'atom', value: 'verb' }]), children: []
             },
             {
               id: nextId(), label: 'DP', semType: 'e', ccgCat: 'NP', rule: '', hpsgRole: '', word: 'Pedro', index: '', triangle: false,
+              typeTheory: { context: 'Γ', term: 'pedro', typeExpr: 'Entity' },
               avm: createDefaultAvm('word', [{ attr: 'HEAD', valType: 'atom', value: 'noun' }]), children: []
             }
           ]
@@ -424,17 +571,25 @@ window.VisualTreeStudio = (() => {
 
     'CCG Type-Raising & Forward Composition (>T, >B)': () => ({
       id: nextId(), label: 'S/NP', semType: '<e,t>', ccgCat: 'S/NP', rule: '>B', hpsgRole: '', word: '', index: '', triangle: false,
+      typeTheory: { context: 'Γ', term: 'lam x => admired(x)(alice)', typeExpr: 'Entity -> Prop' },
       avm: createDefaultAvm('sign', []),
       children: [
         {
           id: nextId(), label: 'S/(S\\NP)', semType: '<<e,t>,t>', ccgCat: 'S/(S\\NP)', rule: '>T', hpsgRole: '', word: '', index: '', triangle: false,
+          typeTheory: { context: 'Γ', term: 'lam p => p(alice)', typeExpr: '(Entity -> Prop) -> Prop' },
           avm: createDefaultAvm('sign', []),
           children: [
-            { id: nextId(), label: 'NP', semType: 'e', ccgCat: 'NP', rule: '', hpsgRole: '', word: 'Alice', index: '', triangle: false, avm: createDefaultAvm('word', []), children: [] }
+            {
+              id: nextId(), label: 'NP', semType: 'e', ccgCat: 'NP', rule: '', hpsgRole: '', word: 'Alice', index: '', triangle: false,
+              typeTheory: { context: 'Γ', term: 'alice', typeExpr: 'Entity' },
+              avm: createDefaultAvm('word', []), children: []
+            }
           ]
         },
         {
-          id: nextId(), label: '(S\\NP)/NP', semType: '<e,<e,t>>', ccgCat: '(S\\NP)/NP', rule: '', hpsgRole: '', word: 'admired', index: '', triangle: false, avm: createDefaultAvm('word', []), children: []
+          id: nextId(), label: '(S\\NP)/NP', semType: '<e,<e,t>>', ccgCat: '(S\\NP)/NP', rule: '', hpsgRole: '', word: 'admired', index: '', triangle: false,
+          typeTheory: { context: 'Γ', term: 'admired', typeExpr: 'Entity -> Entity -> Prop' },
+          avm: createDefaultAvm('word', []), children: []
         }
       ]
     })
@@ -478,6 +633,10 @@ window.VisualTreeStudio = (() => {
           node.rule = ccgRes.rule;
         }
       }
+      if (mode === 'tt') {
+        const tt = getTT();
+        node.typeTheory = tt.composeTypeJudgments(L.typeTheory, R.typeTheory);
+      }
     }
   }
 
@@ -504,30 +663,30 @@ window.VisualTreeStudio = (() => {
 
   function measureNodeBox(n, opts) {
     const showAvm = opts.showAvms && n.avm && ((n.avm.rows && n.avm.rows.length) || n.avm.type);
+    const ttLine = opts.showTypeTheory && n.typeTheory ? `${n.typeTheory.term || 't'} : ${n.typeTheory.typeExpr || 'T'}` : '';
     if (!showAvm) {
-      const w = Math.max(92, (n.label || '').length * 8 + 26);
-      const h = opts.showSemTypes && n.semType ? 40 : 28;
-      return { w, h, avmLines: [] };
+      const w = Math.max(96, Math.max((n.label || '').length * 8, ttLine.length * 6.5) + 28);
+      const h = (opts.showSemTypes && n.semType ? 14 : 0) + (ttLine ? 14 : 0) + 28;
+      return { w, h, avmLines: [], ttLine };
     }
     const avmLines = flattenAvmLines(n.avm);
     const maxChars = Math.max(
       (n.label || '').length + 4,
+      ttLine.length + 2,
       ...avmLines.map((l) => l.text.length)
     );
-    const w = Math.max(150, maxChars * 6.8 + 28);
-    const h = 28 + avmLines.length * 15 + (opts.showSemTypes && n.semType ? 16 : 0);
-    return { w, h, avmLines };
+    const w = Math.max(154, maxChars * 6.8 + 28);
+    const h = 28 + avmLines.length * 15 + (opts.showSemTypes && n.semType ? 15 : 0) + (ttLine ? 15 : 0);
+    return { w, h, avmLines, ttLine };
   }
 
   function computeTreeLayout(root, opts) {
-    // First pass: measure boxes
     const measureWalk = (n) => {
       n._box = measureNodeBox(n, opts);
       (n.children || []).forEach(measureWalk);
     };
     measureWalk(root);
 
-    // Second pass: compute subtree widths & coordinates
     const computeSubtreeSpan = (n) => {
       if (!n.children || !n.children.length) {
         n._span = Math.max(opts.leafSpacing, n._box.w + 26);
@@ -569,7 +728,7 @@ window.VisualTreeStudio = (() => {
       const isSel = n.id === selectedId;
       const strokeColor = isSel ? '#2563eb' : '#0f172a';
       const fillBg = isSel ? '#eff6ff' : '#ffffff';
-      const { w, h, avmLines } = n._box;
+      const { w, h, avmLines, ttLine } = n._box;
       const topY = n._y - h / 2;
       const botY = n._y + h / 2;
 
@@ -602,12 +761,17 @@ window.VisualTreeStudio = (() => {
         yCursor += 14;
       }
 
+      let ttSvg = '';
+      if (ttLine) {
+        ttSvg = `<text x="${n._x}" y="${yCursor}" text-anchor="middle" font-size="10.5" font-family="Consolas,monospace" fill="#6d28d9">${escapeXml(ttLine)}</text>`;
+        yCursor += 14;
+      }
+
       let avmSvg = '';
       if (avmLines.length) {
         const leftBox = n._x - w / 2 + 10;
         const rightBox = n._x + w / 2 - 10;
         avmSvg += `<line x1="${leftBox}" y1="${yCursor - 8}" x2="${rightBox}" y2="${yCursor - 8}" stroke="#cbd5e1" stroke-width="1" />`;
-        // Left & right AVM square brackets inside node
         const avmTop = yCursor - 4;
         const avmBot = botY - 6;
         avmSvg += `<path d="M ${leftBox + 4} ${avmTop} L ${leftBox} ${avmTop} L ${leftBox} ${avmBot} L ${leftBox + 4} ${avmBot}" fill="none" stroke="#0f172a" stroke-width="1.4" />`;
@@ -648,6 +812,7 @@ window.VisualTreeStudio = (() => {
                 fill="${fillBg}" stroke="${strokeColor}" stroke-width="${isSel ? 2.4 : 1.3}" />
           ${headerSvg}
           ${semSvg}
+          ${ttSvg}
           ${avmSvg}
           ${ruleTag}
           ${leafPart}
@@ -666,7 +831,7 @@ window.VisualTreeStudio = (() => {
     return String(s || '').replace(/&/g, '&').replace(/</g, '<').replace(/>/g, '>');
   }
 
-  // ==================== LATEX TRANSLATORS (HPSG AVM, FOREST + AVM, QTREE, CCG) ====================
+  // ==================== LATEX & PYTHON TRANSLATORS ====================
   function escapeTex(s) {
     return String(s || '')
       .replace(/\\/g, '\\textbackslash{}')
@@ -697,17 +862,21 @@ window.VisualTreeStudio = (() => {
   }
 
   function translateToForestLatex(root, opts) {
+    const tt = getTT();
     function walk(n) {
       const lbl = escapeTex(n.label) + (n.index ? `_{${escapeTex(n.index)}}` : '');
       const semLine = opts.showSemTypes && n.semType
         ? ` \\\\ {\\scriptsize\\color{blue}$${n.semType.replace(/</g, '\\langle ').replace(/>/g, '\\rangle ')}$}`
         : '';
+      const ttLine = opts.showTypeTheory && n.typeTheory
+        ? ` \\\\ {\\scriptsize\\color{purple}$${tt.toLatex(n.typeTheory)}$}`
+        : '';
       const avmLine = opts.showAvms && n.avm && ((n.avm.rows && n.avm.rows.length) || n.avm.type)
         ? ` \\\\ {\\scriptsize $${translateAvmToLatex(n.avm)}$}`
         : '';
       const ruleLine = opts.showRules && n.rule ? `\\,[{\\scriptsize\\textsc{${escapeTex(n.rule)}}}]` : '';
-      const needsBraces = semLine || avmLine;
-      const header = needsBraces ? `{${lbl}${ruleLine}${semLine}${avmLine}}, align=center` : `${lbl}${ruleLine}`;
+      const needsBraces = semLine || ttLine || avmLine;
+      const header = needsBraces ? `{${lbl}${ruleLine}${semLine}${ttLine}${avmLine}}, align=center` : `${lbl}${ruleLine}`;
 
       if (!n.children || !n.children.length) {
         if (n.word) {
@@ -761,6 +930,36 @@ window.VisualTreeStudio = (() => {
     return `% Requires: \\usepackage{proof,amsmath}\n$$\n${walk(root)}\n$$`;
   }
 
+  function translateTreeTypeTheoryToLatex(root) {
+    const tt = getTT();
+    const lines = [];
+    const collect = (n) => {
+      if (n.typeTheory) {
+        lines.push(`% Node: ${n.label}${n.rule ? ` [${n.rule}]` : ''}`);
+        lines.push(`$$\n${tt.toLatex(n.typeTheory)}\n$$`);
+      }
+      (n.children || []).forEach(collect);
+    };
+    collect(root);
+    return lines.join('\n\n');
+  }
+
+  function translateTreeTypeTheoryToPython(root, selectedNode) {
+    const tt = getTT();
+    const activeSpec = selectedNode?.typeTheory || root.typeTheory || { context: 'Γ', term: 't', typeExpr: 'T' };
+    const nodesSummary = [];
+    const walk = (n) => {
+      nodesSummary.push({
+        label: n.label,
+        rule: n.rule || '',
+        typeTheory: n.typeTheory || null
+      });
+      (n.children || []).forEach(walk);
+    };
+    walk(root);
+    return `${tt.toPython(activeSpec)}\nTREE_TYPE_JUDGMENTS = ${JSON.stringify(nodesSummary, null, 2)}\n`;
+  }
+
   // ==================== TREE MUTATION HELPERS ====================
   function findNodeAndParent(root, targetId, parent = null) {
     if (root.id === targetId) return { node: root, parent };
@@ -775,6 +974,7 @@ window.VisualTreeStudio = (() => {
     return {
       ...node,
       id: nextId(),
+      typeTheory: node.typeTheory ? { ...node.typeTheory } : undefined,
       avm: cloneAvm(node.avm),
       children: (node.children || []).map(cloneSubtree)
     };
@@ -784,12 +984,14 @@ window.VisualTreeStudio = (() => {
   function openModal(onInsertLatex) {
     let tree = PRESETS['HPSG Sign Tree (Embedded AVMs + Structure Sharing)']();
     let selectedId = tree.id;
+    let outputLang = 'latex'; // 'latex' | 'python'
 
     const opts = {
-      displayMode: 'both',      // 'syntax' | 'ccg' | 'both'
-      latexFormat: 'forest',    // 'forest' | 'hpsg-avm' | 'qtree' | 'ccg'
+      displayMode: 'both',
+      latexFormat: 'forest',
       showAvms: true,
       showSemTypes: false,
+      showTypeTheory: true,
       showRules: true,
       autoCompute: false,
       levelGap: 48,
@@ -801,7 +1003,7 @@ window.VisualTreeStudio = (() => {
     modal.innerHTML = `
       <div class="modal-box" style="max-width:1400px;height:93vh;">
         <div id="topbar" style="background:#0f172a;color:#fff;">
-          <strong>Interactive Visual Syntax, HPSG AVM, <e,t> Semantic Type & CCG Derivation Studio</strong>
+          <strong>Interactive Visual Syntax, HPSG AVM, &lt;e,t&gt;, Type Theory &amp; CCG Derivation Studio</strong>
           <div class="row">
             <select id="vts-preset">
               ${Object.keys(PRESETS).map((k) => `<option>${k}</option>`).join('')}
@@ -811,45 +1013,52 @@ window.VisualTreeStudio = (() => {
           </div>
         </div>
 
-        <!-- Global Customization Ribbon -->
         <div class="row" style="background:#f1f5f9;padding:8px 14px;border-bottom:1px solid #cbd5e1;gap:10px;">
           <label style="font-size:12px;"><strong>Purpose / View:</strong>
             <select id="vts-purpose">
               <option value="hpsg-tree" selected>1. HPSG Sign Tree (Trees + AVMs)</option>
               <option value="hpsg-deriv">2. HPSG Derivation (ID Schemas + Valence)</option>
               <option value="hpsg-const">3. HPSG Grammatical Constraints (AVMs)</option>
-              <option value="sem-tree">4. Syntax + <e,t> Semantics</option>
+              <option value="sem-tree">4. Syntax + &lt;e,t&gt; Semantics</option>
               <option value="ccg-deriv">5. CCG Combinatory Derivation</option>
+              <option value="type-theory">6. Martin-Löf Type Theory (&Pi; / &Sigma; / Id)</option>
             </select>
           </label>
           <label style="font-size:12px;"><strong>LaTeX Output:</strong>
             <select id="vts-tex-fmt">
               <option value="forest" selected>forest (Tree + Embedded AVMs / Types)</option>
+              <option value="type-theory">Type Theory Judgments (&Gamma; &vdash; t : T)</option>
               <option value="hpsg-avm">Standalone HPSG AVMs (array / constraints)</option>
               <option value="qtree">qtree (Bracketed)</option>
               <option value="ccg">CCG Proof Derivation (\\infer)</option>
             </select>
           </label>
           <label style="font-size:12px;"><input type="checkbox" id="vts-chk-avm" checked /> Show HPSG AVMs</label>
-          <label style="font-size:12px;"><input type="checkbox" id="vts-chk-sem" /> Show <e,t></label>
+          <label style="font-size:12px;"><input type="checkbox" id="vts-chk-sem" /> Show &lt;e,t&gt;</label>
+          <label style="font-size:12px;"><input type="checkbox" id="vts-chk-tt" checked /> Show Type Theory</label>
           <label style="font-size:12px;"><input type="checkbox" id="vts-chk-rule" checked /> Show Schemas/Rules</label>
           <label style="font-size:12px;"><input type="checkbox" id="vts-chk-auto" /> Auto-Compose</label>
-          <button class="btn secondary" id="vts-recompute-sem">Compose <e,t></button>
+          <button class="btn secondary" id="vts-recompute-sem">Compose &lt;e,t&gt;</button>
           <button class="btn secondary" id="vts-recompute-ccg">Compose CCG</button>
+          <button class="btn secondary" id="vts-recompute-tt">Compose Type</button>
         </div>
 
         <div style="flex:1;display:grid;grid-template-columns:1.45fr 1.15fr;overflow:hidden;">
-          <!-- Left: Direct Interactive SVG Canvas + Generated LaTeX -->
           <div style="display:flex;flex-direction:column;overflow:hidden;border-right:1px solid #cbd5e1;">
             <div style="padding:6px 12px;background:#eff6ff;font-size:12px;color:#1e3a8a;">
-              <strong>Direct Interactive Diagram:</strong> Click any node to customize its HPSG AVM (type, attributes, nested sub-AVMs, valence lists, structure-sharing tags <code>[1]</code>), derivation schema, or tree branches.
+              <strong>Direct Interactive Diagram:</strong> Click any node to customize its Type Theory judgment, HPSG AVM, derivation schema, or tree branches.
             </div>
             <div id="vts-canvas-host" style="flex:1;overflow:auto;padding:16px;background:#f8fafc;"></div>
             <div style="padding:10px 14px;background:#0f172a;color:#e2e8f0;border-top:1px solid #334155;">
               <div class="row" style="justify-content:space-between;margin-bottom:6px;">
-                <strong style="font-size:12.5px;">Live Translated LaTeX Output</strong>
+                <div class="row" style="gap:6px;">
+                  <strong style="font-size:12.5px;">Bidirectional Output:</strong>
+                  <button type="button" class="btn ${outputLang === 'latex' ? '' : 'ghost'}" id="vts-out-latex" style="padding:2px 8px;font-size:11px;">LaTeX</button>
+                  <button type="button" class="btn ${outputLang === 'python' ? '' : 'ghost'}" id="vts-out-python" style="padding:2px 8px;font-size:11px;">Python</button>
+                  <button type="button" class="btn secondary" id="vts-sync-back" style="padding:2px 8px;font-size:11px;">⇄ Sync Text → Node</button>
+                </div>
                 <div class="row">
-                  <button class="btn ghost" id="vts-copy-tex">Copy LaTeX</button>
+                  <button class="btn ghost" id="vts-copy-tex">Copy</button>
                   <button class="btn" id="vts-insert-tex">Insert into Document / Slide / Notebook</button>
                 </div>
               </div>
@@ -857,7 +1066,6 @@ window.VisualTreeStudio = (() => {
             </div>
           </div>
 
-          <!-- Right: Selected Node Inspector + Complete HPSG AVM Editor -->
           <div id="vts-inspector" style="overflow:auto;padding:16px;background:#ffffff;"></div>
         </div>
       </div>
@@ -866,7 +1074,12 @@ window.VisualTreeStudio = (() => {
     document.body.appendChild(modal);
     modal.querySelector('#vts-close').onclick = () => modal.remove();
 
-    function getCompiledLatex() {
+    function getCompiledOutput() {
+      if (outputLang === 'python') {
+        const found = findNodeAndParent(tree, selectedId);
+        return translateTreeTypeTheoryToPython(tree, found?.node);
+      }
+      if (opts.latexFormat === 'type-theory') return translateTreeTypeTheoryToLatex(tree);
       if (opts.latexFormat === 'hpsg-avm') return translateToStandaloneHpsgLatex(tree);
       if (opts.latexFormat === 'qtree') return translateToQtreeLatex(tree, opts);
       if (opts.latexFormat === 'ccg') return translateToCCGLatex(tree);
@@ -875,7 +1088,7 @@ window.VisualTreeStudio = (() => {
 
     function refreshAll() {
       if (opts.autoCompute) {
-        recomputeTreeBottomUp(tree, opts.displayMode === 'ccg' ? 'ccg' : 'sem');
+        recomputeTreeBottomUp(tree, opts.displayMode === 'ccg' ? 'ccg' : opts.showTypeTheory ? 'tt' : 'sem');
       }
 
       const canvasHost = modal.querySelector('#vts-canvas-host');
@@ -887,11 +1100,10 @@ window.VisualTreeStudio = (() => {
         };
       });
 
-      modal.querySelector('#vts-tex-out').value = getCompiledLatex();
+      modal.querySelector('#vts-tex-out').value = getCompiledOutput();
       renderNodeInspector();
     }
 
-    // Recursive HTML renderer for editing an HPSG AVM (supports nested AVMs to arbitrary depth)
     function renderAvmEditorHtml(avm, pathPrefix = 'root') {
       if (!avm) return '';
       return `
@@ -900,7 +1112,7 @@ window.VisualTreeStudio = (() => {
             <input class="avm-type-inp mono" data-path="${pathPrefix}" value="${avm.type || ''}" placeholder="AVM sort/type (e.g. sign, verb, hd-comp-ph)" style="width:185px;font-style:italic;" />
             <input class="avm-tag-inp mono" data-path="${pathPrefix}" value="${avm.tag || ''}" placeholder="Tag [1]" style="width:72px;" />
             <button class="btn ghost avm-add-row" data-path="${pathPrefix}" data-vtype="atom" style="font-size:11.5px;padding:4px 8px;">+ Feature</button>
-            <button class="btn ghost avm-add-row" data-path="${pathPrefix}" data-vtype="list" style="font-size:11.5px;padding:4px 8px;">+ List <...></button>
+            <button class="btn ghost avm-add-row" data-path="${pathPrefix}" data-vtype="list" style="font-size:11.5px;padding:4px 8px;">+ List &lt;...&gt;</button>
             <button class="btn ghost avm-add-row" data-path="${pathPrefix}" data-vtype="avm" style="font-size:11.5px;padding:4px 8px;">+ Nested AVM</button>
           </div>
           ${(avm.rows || [])
@@ -914,7 +1126,7 @@ window.VisualTreeStudio = (() => {
                   ${
                     r.valType === 'avm'
                       ? `<span class="pill">Nested AVM</span>`
-                      : `<input class="avm-val mono" data-rpath="${rowPath}" value="${String(r.value || '').replace(/"/g, '"')}" placeholder="${r.valType === 'list' ? '< [1] NP >' : 'value'}" style="flex:1;" />`
+                      : `<input class="avm-val mono" data-rpath="${rowPath}" value="${String(r.value || '').replace(/"/g, '&quot;')}" placeholder="${r.valType === 'list' ? '< [1] NP >' : 'value'}" style="flex:1;" />`
                   }
                   <button class="btn danger avm-del-row" data-path="${pathPrefix}" data-ridx="${rIdx}" style="padding:3px 7px;font-size:11px;">X</button>
                 </div>
@@ -952,18 +1164,20 @@ window.VisualTreeStudio = (() => {
       const n = found.node;
       const parent = found.parent;
       if (!n.avm) n.avm = createDefaultAvm('sign', []);
+      if (!n.typeTheory) n.typeTheory = { context: 'Γ', term: n.word || n.label || 't', typeExpr: n.semType || 'T' };
+      const tt = getTT();
 
       const insp = modal.querySelector('#vts-inspector');
       insp.innerHTML = `
-        <h3 style="margin-top:0;">Selected Node & HPSG AVM Inspector</h3>
+        <h3 style="margin-top:0;">Selected Node, Type Theory &amp; HPSG AVM Inspector</h3>
         <div class="grid-2" style="margin-bottom:8px;">
           <label>Node Label / Constraint Title
-            <input id="ni-label" value="${n.label}" />
+            <input id="ni-label" value="${(n.label || '').replace(/"/g, '&quot;')}" />
           </label>
-          <label>Lexical Terminal / Phonology
-            <input id="ni-word" value="${n.word || ''}" placeholder="e.g., sees, Kim, t_1" />
+          <label>Lexical Terminal / Term
+            <input id="ni-word" value="${(n.word || '').replace(/"/g, '&quot;')}" placeholder="e.g., sees, Kim, lam x => b(x)" />
           </label>
-          <label>HPSG Derivation / ID Schema
+          <label>Derivation / Inference Rule
             <select id="ni-rule">
               ${[
                 '',
@@ -975,6 +1189,7 @@ window.VisualTreeStudio = (() => {
                 'Head-Marker Schema',
                 'Lexical Rule',
                 'Implicational Constraint (⇒)',
+                'Π-Intro', 'Π-Elim', 'Σ-Intro', 'Σ-Elim', 'Id-Intro', 'J-Elim',
                 'FA', 'PM', 'PA', 'IFA',
                 '>', '<', '>B', '<B', '>B×', '<B×', '>B^2', '>T', '<T', '>S', '<S', '<&>'
               ]
@@ -982,18 +1197,18 @@ window.VisualTreeStudio = (() => {
                 .join('')}
             </select>
           </label>
-          <label>Daughter Role in HPSG Tree
+          <label>Daughter Role in Tree
             <select id="ni-hrole">
-              ${['', 'Head-Dtr', 'Non-Head-Dtr', 'Comp-Dtr', 'Subj-Dtr', 'Adjunct-Dtr', 'Filler-Dtr', 'Constraint']
+              ${['', 'Head-Dtr', 'Non-Head-Dtr', 'Comp-Dtr', 'Subj-Dtr', 'Adjunct-Dtr', 'Filler-Dtr', 'Constraint', 'Judgment', 'Function', 'Argument']
                 .map((hr) => `<option value="${hr}" ${n.hpsgRole === hr ? 'selected' : ''}>${hr || '(Unmarked)'}</option>`)
                 .join('')}
             </select>
           </label>
-          <label>Semantic Type (<e,t>)
-            <input id="ni-sem" class="mono" value="${n.semType || ''}" placeholder="e.g., <e,t>, <<e,t>,t>" />
+          <label>Semantic Type (&lt;e,t&gt;)
+            <input id="ni-sem" class="mono" value="${(n.semType || '').replace(/"/g, '&quot;')}" placeholder="e.g., <e,t>, <<e,t>,t>" />
           </label>
           <label>CCG Slash Category
-            <input id="ni-ccg" class="mono" value="${n.ccgCat || ''}" placeholder="e.g., (S\\NP)/NP" />
+            <input id="ni-ccg" class="mono" value="${(n.ccgCat || '').replace(/"/g, '&quot;')}" placeholder="e.g., (S\\NP)/NP" />
           </label>
         </div>
 
@@ -1006,6 +1221,28 @@ window.VisualTreeStudio = (() => {
           <button class="btn secondary" id="ni-wrap-parent">+ Wrap in Mother Projection</button>
           <button class="btn ghost" id="ni-dup-node">Duplicate</button>
           ${parent ? `<button class="btn danger" id="ni-del-node">Delete</button>` : ''}
+        </div>
+
+        <div class="card" style="padding:8px 10px;margin-bottom:10px;border-left:4px solid #7c3aed;background:#faf5ff;">
+          <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+            <strong style="font-size:12px;">📐 Martin-Löf Type Theory Judgment (Γ ⊢ t : T)</strong>
+            <select id="ni-tt-tpl" style="font-size:11px;">
+              <option value="">Type Template...</option>
+              ${Object.entries(tt.TYPE_TEMPLATES || {}).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}
+            </select>
+          </div>
+          <div class="grid-3" style="gap:6px;margin-bottom:6px;">
+            <label style="font-size:11px;">Context (Γ)
+              <input id="ni-tt-ctx" class="mono" value="${(n.typeTheory.context || '').replace(/"/g, '&quot;')}" style="width:100%;" />
+            </label>
+            <label style="font-size:11px;">Term (t)
+              <input id="ni-tt-term" class="mono" value="${(n.typeTheory.term || '').replace(/"/g, '&quot;')}" style="width:100%;" />
+            </label>
+            <label style="font-size:11px;">Type (T)
+              <input id="ni-tt-type" class="mono" value="${(n.typeTheory.typeExpr || '').replace(/"/g, '&quot;')}" style="width:100%;" />
+            </label>
+          </div>
+          <div class="mono" style="font-size:11px;color:#5b21b6;">${tt.toLatex(n.typeTheory)}</div>
         </div>
 
         <hr />
@@ -1032,7 +1269,16 @@ window.VisualTreeStudio = (() => {
       insp.querySelector('#ni-ccg').oninput = (e) => { n.ccgCat = e.target.value; refreshAll(); };
       insp.querySelector('#ni-tri').onchange = (e) => { n.triangle = e.target.checked; refreshAll(); };
 
-      // HPSG AVM Templates
+      insp.querySelector('#ni-tt-tpl').onchange = (e) => {
+        const tpl = tt.TYPE_TEMPLATES?.[e.target.value];
+        if (!tpl) return;
+        n.typeTheory = { context: tpl.context, term: tpl.term, typeExpr: tpl.typeExpr };
+        refreshAll();
+      };
+      insp.querySelector('#ni-tt-ctx').oninput = (e) => { n.typeTheory.context = e.target.value; refreshAll(); };
+      insp.querySelector('#ni-tt-term').oninput = (e) => { n.typeTheory.term = e.target.value; refreshAll(); };
+      insp.querySelector('#ni-tt-type').oninput = (e) => { n.typeTheory.typeExpr = e.target.value; refreshAll(); };
+
       insp.querySelector('#ni-avm-tpl').onchange = (e) => {
         const v = e.target.value;
         if (!v) return;
@@ -1069,7 +1315,6 @@ window.VisualTreeStudio = (() => {
         refreshAll();
       };
 
-      // Bind AVM Editor Inputs
       insp.querySelectorAll('.avm-type-inp').forEach((inp) => {
         inp.oninput = () => {
           const targetAvm = resolveAvmByPath(n.avm, inp.dataset.path);
@@ -1125,7 +1370,6 @@ window.VisualTreeStudio = (() => {
         };
       });
 
-      // Tree Structure Buttons
       insp.querySelector('#ni-add-child').onclick = () => {
         if (!n.children) n.children = [];
         const child = {
@@ -1138,6 +1382,7 @@ window.VisualTreeStudio = (() => {
           word: 'item',
           index: '',
           triangle: false,
+          typeTheory: { context: 'Γ', term: 'item', typeExpr: 'A' },
           avm: createDefaultAvm('synsem', [{ attr: 'HEAD', valType: 'atom', value: 'noun' }]),
           children: []
         };
@@ -1157,6 +1402,7 @@ window.VisualTreeStudio = (() => {
           word: '',
           index: '',
           triangle: false,
+          typeTheory: n.typeTheory ? { ...n.typeTheory } : { context: 'Γ', term: 't', typeExpr: 'T' },
           avm: cloneAvm(n.avm),
           children: [n]
         };
@@ -1184,12 +1430,12 @@ window.VisualTreeStudio = (() => {
       }
     }
 
-    // Ribbon Event Handlers
     modal.querySelector('#vts-purpose').onchange = (e) => {
       const p = e.target.value;
       if (p === 'hpsg-tree' || p === 'hpsg-deriv') {
         opts.showAvms = true;
         opts.showSemTypes = false;
+        opts.showTypeTheory = false;
         opts.showRules = true;
         opts.latexFormat = 'forest';
       } else if (p === 'hpsg-const') {
@@ -1197,20 +1443,31 @@ window.VisualTreeStudio = (() => {
         selectedId = tree.id;
         opts.showAvms = true;
         opts.showSemTypes = false;
+        opts.showTypeTheory = false;
         opts.latexFormat = 'hpsg-avm';
       } else if (p === 'sem-tree') {
         opts.showAvms = false;
         opts.showSemTypes = true;
+        opts.showTypeTheory = false;
         opts.displayMode = 'both';
         opts.latexFormat = 'forest';
       } else if (p === 'ccg-deriv') {
         opts.showAvms = false;
         opts.showSemTypes = false;
+        opts.showTypeTheory = false;
         opts.displayMode = 'ccg';
         opts.latexFormat = 'ccg';
+      } else if (p === 'type-theory') {
+        tree = PRESETS['Martin-Löf Dependent Type Derivation (Π, Σ & Id)']();
+        selectedId = tree.id;
+        opts.showAvms = false;
+        opts.showSemTypes = false;
+        opts.showTypeTheory = true;
+        opts.latexFormat = 'type-theory';
       }
       modal.querySelector('#vts-chk-avm').checked = opts.showAvms;
       modal.querySelector('#vts-chk-sem').checked = opts.showSemTypes;
+      modal.querySelector('#vts-chk-tt').checked = opts.showTypeTheory;
       modal.querySelector('#vts-tex-fmt').value = opts.latexFormat;
       refreshAll();
     };
@@ -1224,15 +1481,22 @@ window.VisualTreeStudio = (() => {
     modal.querySelector('#vts-tex-fmt').onchange = (e) => { opts.latexFormat = e.target.value; refreshAll(); };
     modal.querySelector('#vts-chk-avm').onchange = (e) => { opts.showAvms = e.target.checked; refreshAll(); };
     modal.querySelector('#vts-chk-sem').onchange = (e) => { opts.showSemTypes = e.target.checked; refreshAll(); };
+    modal.querySelector('#vts-chk-tt').onchange = (e) => { opts.showTypeTheory = e.target.checked; refreshAll(); };
     modal.querySelector('#vts-chk-rule').onchange = (e) => { opts.showRules = e.target.checked; refreshAll(); };
     modal.querySelector('#vts-chk-auto').onchange = (e) => { opts.autoCompute = e.target.checked; refreshAll(); };
 
-    modal.querySelector('#vts-recompute-sem').onclick = () => {
-      recomputeTreeBottomUp(tree, 'sem');
-      refreshAll();
-    };
-    modal.querySelector('#vts-recompute-ccg').onclick = () => {
-      recomputeTreeBottomUp(tree, 'ccg');
+    modal.querySelector('#vts-recompute-sem').onclick = () => { recomputeTreeBottomUp(tree, 'sem'); refreshAll(); };
+    modal.querySelector('#vts-recompute-ccg').onclick = () => { recomputeTreeBottomUp(tree, 'ccg'); refreshAll(); };
+    modal.querySelector('#vts-recompute-tt').onclick = () => { recomputeTreeBottomUp(tree, 'tt'); refreshAll(); };
+
+    modal.querySelector('#vts-out-latex').onclick = () => { outputLang = 'latex'; refreshAll(); };
+    modal.querySelector('#vts-out-python').onclick = () => { outputLang = 'python'; refreshAll(); };
+
+    modal.querySelector('#vts-sync-back').onclick = () => {
+      const found = findNodeAndParent(tree, selectedId) || { node: tree };
+      const tt = getTT();
+      found.node.typeTheory = tt.parseFromLatexOrPython(modal.querySelector('#vts-tex-out').value, found.node.typeTheory);
+      found.node.label = `${found.node.typeTheory.term} : ${found.node.typeTheory.typeExpr}`;
       refreshAll();
     };
 

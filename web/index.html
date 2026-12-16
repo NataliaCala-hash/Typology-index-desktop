@@ -113,7 +113,7 @@
       display: flex;
       flex-direction: column;
       padding: 0;
-      gap: 4px;
+      gap: 3px;
       border-radius: 8px 8px 6px 6px;
       border: 2px solid var(--sidebar-border);
       background: var(--sidebar-bg);
@@ -125,7 +125,7 @@
       font-size: 14.5px;
       font-weight: 700;
       margin: 0 0 2px 0;
-      padding: 9px 12px;
+      padding: 8px 12px;
       letter-spacing: 0.3px;
       color: #ffffff;
       text-shadow: 1px 1px 2px rgba(0, 26, 87, 0.85);
@@ -137,8 +137,8 @@
     }
 
     .aero-clipart-strip {
-      margin: 0 8px 3px;
-      padding: 5px 9px;
+      margin: 0 8px 2px;
+      padding: 4px 9px;
       border-radius: 6px;
       background: linear-gradient(180deg, rgba(255, 255, 255, 0.25) 0%, rgba(255, 255, 255, 0.08) 100%);
       border: 1px solid rgba(255, 255, 255, 0.42);
@@ -157,10 +157,10 @@
       color: var(--nav-btn-text);
       border: 1px solid var(--nav-btn-border);
       text-align: left;
-      padding: 5.5px 10px;
+      padding: 5px 10px;
       border-radius: 5px;
       font-family: inherit;
-      font-size: 12.2px;
+      font-size: 12px;
       font-weight: 700;
       cursor: pointer;
       display: flex;
@@ -178,7 +178,7 @@
     }
 
     .nav-label-wrap { display: inline-flex; align-items: center; gap: 7px; }
-    .clip-ico { font-size: 14px; line-height: 1; }
+    .clip-ico { font-size: 13.5px; line-height: 1; }
     .nav-badge {
       background: var(--pill-bg);
       color: var(--pill-text);
@@ -196,8 +196,8 @@
     }
 
     .sidebar-theme-box {
-      margin: 5px 8px 0;
-      padding: 7px 9px;
+      margin: 4px 8px 0;
+      padding: 6px 9px;
       border-radius: 6px;
       background: linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.08) 100%);
       border: 1px solid rgba(255, 255, 255, 0.45);
@@ -397,7 +397,6 @@
     .modal-box { background: var(--modal-bg); color: var(--text); width: 92vw; max-width: 1260px; height: 89vh; border-radius: 8px 8px 5px 5px; border: 3px solid var(--shell-border); display: flex; flex-direction: column; overflow: hidden; }
     .modal-box > #topbar { background: var(--titlebar-bg) !important; border-bottom: 1px solid var(--titlebar-border); }
 
-    /* ==================== GLOBAL DARK-THEME SAFEGUARD FOR WORKSPACES & MODALS ==================== */
     [data-theme="dark"] #workspace-view .card[style*="background:#fff"],
     [data-theme="dark"] #workspace-view .card[style*="background: #fff"],
     [data-theme="dark"] #workspace-view .card[style*="background:#f8fafc"],
@@ -473,8 +472,8 @@
     </h1>
 
     <div class="aero-clipart-strip">
-      <span>🌐 Linguistic & Ontology OS</span>
-      <span>💿 v2.1</span>
+      <span>🌐 Linguistic &amp; Ontology OS</span>
+      <span>💿 v2.3</span>
     </div>
 
     <button class="nav-btn active" data-ws="library">
@@ -500,14 +499,18 @@
       <span class="nav-label-wrap"><span class="clip-ico">🧠</span> 6. Ontology Reasoner</span>
     </button>
     <button class="nav-btn" data-ws="terms">
-      <span class="nav-label-wrap"><span class="clip-ico">🌍</span> 7. Terms & Atlas</span>
+      <span class="nav-label-wrap"><span class="clip-ico">🌍</span> 7. Terms &amp; Atlas</span>
     </button>
     <button class="nav-btn" data-ws="worldbuilding">
       <span class="nav-label-wrap"><span class="clip-ico">🗺️</span> 8. Worldbuilding</span>
       <span class="nav-badge" id="badge-worlds">0</span>
     </button>
     <button class="nav-btn" data-ws="mathcat">
-      <span class="nav-label-wrap"><span class="clip-ico">∑</span> 9. Math & Category</span>
+      <span class="nav-label-wrap"><span class="clip-ico">∑</span> 9. Math &amp; Category</span>
+    </button>
+    <button class="nav-btn" data-ws="langstudy">
+      <span class="nav-label-wrap"><span class="clip-ico">📘</span> 10. Language Study</span>
+      <span class="nav-badge" id="badge-langstudy">0</span>
     </button>
 
     <div class="sidebar-theme-box">
@@ -526,14 +529,14 @@
 
   <div id="main-shell">
     <header id="topbar">
-      <strong id="topbar-title">📚 1. Library — Interdisciplinary Papers & Dual-Domain Annotations</strong>
+      <strong id="topbar-title">📚 1. Library — Interdisciplinary Papers &amp; Dual-Domain Annotations</strong>
       <div class="topbar-actions">
         <button class="btn ghost" id="btn-latex-key">🔑 Extended Key (Ctrl+Shift+L)</button>
-        <button class="btn secondary" id="btn-settings">⚙ Settings & Shortcuts</button>
+        <button class="btn secondary" id="btn-settings">&#9881; Settings &amp; Shortcuts</button>
         <div class="xp-window-glyphs" aria-hidden="true">
           <span class="xp-cap">_</span>
-          <span class="xp-cap">□</span>
-          <span class="xp-cap close">×</span>
+          <span class="xp-cap">&#9633;</span>
+          <span class="xp-cap close">&times;</span>
         </div>
       </div>
     </header>
@@ -546,8 +549,9 @@
     <main id="workspace-view"></main>
   </div>
 
-  <!-- Core Store, LaTeX & Runtimes -->
+  <!-- Core Store, Type Theory, LaTeX & Runtimes -->
   <script src="app/studio_store.js"></script>
+  <script src="app/type_theory_engine.js"></script>
   <script src="app/studio_latex.js"></script>
   <script src="app/visual_tree_studio.js"></script>
   <script src="app/code_runner.js"></script>
@@ -568,6 +572,13 @@
   <script src="app/catalog_features.js"></script>
   <script src="app/catalog_semiotics.js"></script>
   <script src="app/knowledge_catalog.js"></script>
+
+  <!-- Corpus Repositories, apertium-yua Importer & Language Study Workspace -->
+  <script src="app/corpus_catalog_core.js"></script>
+  <script src="app/corpus_data_doc_archives.js"></script>
+  <script src="app/corpus_data_web_speech.js"></script>
+  <script src="app/apertium_yua_importer.js"></script>
+  <script src="app/studio_language_workspace.js"></script>
 
   <!-- Terms, Worldbuilding, Math & Category Studios -->
   <script src="app/studio_terms.js"></script>

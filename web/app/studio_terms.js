@@ -11,6 +11,17 @@ window.StudioTerms = (() => {
     'rdfs:Resource'
   ]);
 
+  function focusEntity(entityId) {
+    window.StudioLanguageWorkspace?.syncAllPagesToCatalog?.();
+    if (window.StudioApp?.switchWorkspace) {
+      window.StudioApp.switchWorkspace('terms');
+    }
+    setTimeout(() => {
+      const targetEl = document.querySelector(`[data-eid="${entityId}"], [data-entity-id="${entityId}"]`);
+      if (targetEl) targetEl.click();
+    }, 60);
+  }
+  
   function allEntities() {
     const customOnt = window.StudioOnto?.getCustomHierarchyEntities?.() || [];
     const userEntities = StudioStore.get().customTerms || [];

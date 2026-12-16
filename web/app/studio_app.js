@@ -1,5 +1,5 @@
 // web/app/studio_app.js
-// Main Application Shell, Workspace Router (Workspaces 1–9), Theme Switcher,
+// Main Application Shell, Workspace Router (Workspaces 1–10), Theme Switcher,
 // Status Indicators, Extended LaTeX Key & Settings/Backup Modal.
 window.StudioApp = (() => {
   let activeWorkspace = 'library';
@@ -50,6 +50,11 @@ window.StudioApp = (() => {
       title: '∑ 9. Math & Category Studio — Bidirectional Visual Models ↔ LaTeX',
       desc: '∑ Formal Math & Category Theory • Visual Function Plotter & Commutative Diagram (tikz-cd) Builder',
       icons: '∑ ∫ ∘ ⟹ 📐'
+    },
+    langstudy: {
+      title: '📘 10. Language Study — Per-Language Typology, Semiotics, Grammar & Binder',
+      desc: '📘 Language Page Workspace • Typology, Semiotics, Lexicon, AVM/Tree Sketch, Voice Practice & Binder',
+      icons: '📘 🧩 🎭 🎙️ 🌲'
     }
   };
 
@@ -64,6 +69,7 @@ window.StudioApp = (() => {
     set('badge-conlangs', (store.conlangs || []).length);
     set('badge-courses', (store.courses || []).length);
     set('badge-worlds', (store.worlds || []).length);
+    set('badge-langstudy', (store.languagePages || []).length);
   }
 
   function applyTheme(theme) {
@@ -157,6 +163,8 @@ window.StudioApp = (() => {
       window.StudioWorldbuilding?.render?.(view);
     } else if (ws === 'mathcat') {
       renderMathCategoryWorkspace(view);
+    } else if (ws === 'langstudy') {
+      window.StudioLanguageWorkspace?.render?.(view);
     }
   }
 
@@ -215,7 +223,6 @@ window.StudioApp = (() => {
   }
 
   async function init() {
-    // 1. Restore Theme
     let savedTheme = 'aero';
     try { savedTheme = localStorage.getItem('typology_theme') || 'aero'; } catch {}
     applyTheme(savedTheme);
@@ -223,14 +230,12 @@ window.StudioApp = (() => {
     const themeSel = document.getElementById('theme-switcher');
     if (themeSel) themeSel.onchange = (e) => applyTheme(e.target.value);
 
-    // 2. Initialize Persistent Store
     if (window.StudioStore?.init) {
       await window.StudioStore.init();
     } else if (window.StudioStore?.load) {
       await window.StudioStore.load();
     }
 
-    // 3. Check R / RStudio availability
     const rEl = document.getElementById('r-status');
     if (rEl) {
       if (window.typologyDesktop?.checkR) {
@@ -245,12 +250,10 @@ window.StudioApp = (() => {
       }
     }
 
-    // 4. Wire Sidebar Navigation
     document.querySelectorAll('.nav-btn[data-ws]').forEach((btn) => {
       btn.onclick = () => switchWorkspace(btn.dataset.ws);
     });
 
-    // 5. Wire Topbar Buttons & Global Shortcuts
     const latexBtn = document.getElementById('btn-latex-key');
     if (latexBtn) {
       latexBtn.onclick = () => {
@@ -273,7 +276,6 @@ window.StudioApp = (() => {
       }
     });
 
-    // 6. Boot Default Workspace
     updateBadges();
     switchWorkspace('library');
   }

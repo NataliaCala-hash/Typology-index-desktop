@@ -1,8 +1,8 @@
 // web/app/studio_conlang.js
 // Constructed Language Studio: Sketch & Genealogy, Typological Features, Pragmatics/Semiotics,
-// Lexicon, Documents, Spreadsheets, AND Formal OpenType (.otf) Font Creator with
-// Standardized Typographic Transformation (Times New Roman, Naveid Arabic, Tinta Arabic)
-// & Auto-Rotating Penmanship Guides (Top, Dashed Midline, Bottom/Baseline).
+// Lexicon, Documents, Spreadsheets, AND Guide-Aware + Hollow-Loop OpenType (.otf) Font Creator.
+// Keeps circular/bowl strokes hollow (with outer + inner contours) while connecting ends cleanly
+// and aligning with textbook guide lines.
 window.StudioConlang = (() => {
   let activeConlangId = null;
   let activeTab = 'sketch';
@@ -10,20 +10,18 @@ window.StudioConlang = (() => {
   let opentypeLoadPromise = null;
   const compiledFontCache = new Map();
 
-  // Standardized 260x260 Canvas Penmanship Metrics
-  // Horizontal: Top=46, Midline=118, Baseline=190, Descender=236
-  // Vertical (rotated 90°): Left=46, Center Spine=130, Right=214, Top/Bottom Joins=26/234
+  // Handwriting textbook metrics on a 260x260 canvas
   const METRICS = {
     canvasSize: 260,
     topY: 46,
     midY: 118,
     baseY: 190,
     descY: 236,
-    leftX: 46,
+    leftX: 48,
     spineX: 130,
-    rightX: 214,
-    vTopY: 26,
-    vBotY: 234
+    rightX: 212,
+    vTopY: 28,
+    vBotY: 232
   };
 
   function ensureOpenTypeLoaded() {
@@ -54,17 +52,27 @@ window.StudioConlang = (() => {
     if (!cl.scriptConfig || typeof cl.scriptConfig !== 'object') {
       cl.scriptConfig = {
         direction: 'horizontal-ltr',
-        fontStyle: 'times', // 'times' | 'naveid' | 'tinta' | 'raw'
+        fontStyle: 'tengwar', // 'tengwar' | 'times' | 'naveid' | 'tinta' | 'cursive' | 'raw'
+        connectable: false,
+        guideSnapStrength: 0.75,
+        closeCircles: true,
+        streamline: 0.55,
+        smoothing: 0.55,
         glyphSize: 56,
-        glyphGap: 4,
-        guideMode: 'auto-penmanship', // 'auto-penmanship' | 'grid' | 'none'
+        glyphGap: 2,
+        guideMode: 'textbook',
         autoStandardize: true,
         scanThreshold: 175,
         sampleText: ''
       };
     }
-    if (!cl.scriptConfig.fontStyle) cl.scriptConfig.fontStyle = 'times';
-    if (!cl.scriptConfig.guideMode) cl.scriptConfig.guideMode = 'auto-penmanship';
+    if (!cl.scriptConfig.fontStyle) cl.scriptConfig.fontStyle = 'tengwar';
+    if (!cl.scriptConfig.guideMode) cl.scriptConfig.guideMode = 'textbook';
+    if (cl.scriptConfig.connectable === undefined) cl.scriptConfig.connectable = false;
+    if (cl.scriptConfig.guideSnapStrength === undefined) cl.scriptConfig.guideSnapStrength = 0.75;
+    if (cl.scriptConfig.closeCircles === undefined) cl.scriptConfig.closeCircles = true;
+    if (cl.scriptConfig.streamline === undefined) cl.scriptConfig.streamline = 0.55;
+    if (cl.scriptConfig.smoothing === undefined) cl.scriptConfig.smoothing = 0.55;
     if (cl.scriptConfig.autoStandardize === undefined) cl.scriptConfig.autoStandardize = true;
     if (cl.scriptConfig.scanThreshold === undefined) cl.scriptConfig.scanThreshold = 175;
   }
@@ -73,137 +81,388 @@ window.StudioConlang = (() => {
     return dir === 'vertical-lr' || dir === 'vertical-rl';
   }
 
-  // ==================== STANDARDIZED TYPOGRAPHIC GEOMETRY ENGINE ====================
-  function perpDist(pt, a, b) {
+  function clampPt(p) {
+    return {
+      x: Math.max(4, Math.min(METRICS.canvasSize - 4, p.x)),
+      y: Math.max(4, Math.min(METRICS.canvasSize - 4, p.y))
+    };
+  }
+
+  // ==================== RAW DRAWING RENDERER (WHILE DRAWING) ====================
+  function drawRawStroke(ctx, st, forExport = false) {
+    if (!st.points || !st.points.length) return;
+    ctx.save();
+    if (st.tool === 'eraser') {
+      ctx.globalCompositeOperation = forExport ? 'destination-out' : 'source-over';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = (st.size || 8) * 2;
+    } else {
+      ctx.strokeStyle = st.color || '#0f172a';
+      ctx.lineWidth = st.size || 8;
+    }
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(st.points[0].x, st.points[0].y);
+    for (let i = 1; i < st.points.length; i++) ctx.lineTo(st.points[i].x, st.points[i].y);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // ==================== GEOMETRY, GUIDE SNAPPING & HOLLOW LOOP CLOSURE ====================
+  function perpDistToLine(pt, a, b) {
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const lenSq = dx * dx + dy * dy;
-    if (lenSq === 0) return Math.hypot(pt.x - a.x, pt.y - a.y);
+    if (lenSq < 1e-6) return Math.hypot(pt.x - a.x, pt.y - a.y);
     const t = Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq));
     return Math.hypot(pt.x - (a.x + t * dx), pt.y - (a.y + t * dy));
   }
 
-  // Douglas-Peucker simplification removes hand jitter while preserving corners & curves
-  function douglasPeucker(pts, epsilon = 2.6) {
-    if (pts.length <= 2) return pts;
+  function ramerDouglasPeucker(pts, epsilon = 1.2) {
+    if (!pts || pts.length <= 2) return (pts || []).map(clampPt);
     let maxD = 0;
     let idx = 0;
     for (let i = 1; i < pts.length - 1; i++) {
-      const d = perpDist(pts[i], pts[0], pts[pts.length - 1]);
+      const d = perpDistToLine(pts[i], pts[0], pts[pts.length - 1]);
       if (d > maxD) {
         maxD = d;
         idx = i;
       }
     }
     if (maxD > epsilon) {
-      const left = douglasPeucker(pts.slice(0, idx + 1), epsilon);
-      const right = douglasPeucker(pts.slice(idx), epsilon);
+      const left = ramerDouglasPeucker(pts.slice(0, idx + 1), epsilon);
+      const right = ramerDouglasPeucker(pts.slice(idx), epsilon);
       return [...left.slice(0, -1), ...right];
     }
-    return [pts[0], pts[pts.length - 1]];
+    return [clampPt(pts[0]), clampPt(pts[pts.length - 1])];
   }
 
-  // Catmull-Rom spline interpolation for smooth, publication-grade typographic curves
-  function sampleCatmullRom(pts, segmentsPerSpan = 8) {
-    if (pts.length < 2) return pts;
-    if (pts.length === 2) {
-      const out = [];
-      for (let i = 0; i <= segmentsPerSpan; i++) {
-        const t = i / segmentsPerSpan;
-        out.push({ x: pts[0].x + (pts[1].x - pts[0].x) * t, y: pts[0].y + (pts[1].y - pts[0].y) * t });
+  function chaikinSmooth(pts, iterations = 2, keepEnds = true) {
+    if (!pts || pts.length < 3) return (pts || []).map(clampPt);
+    let cur = pts.map(clampPt);
+    for (let iter = 0; iter < iterations; iter++) {
+      if (cur.length < 3) break;
+      const next = [];
+      if (keepEnds) next.push(cur[0]);
+      for (let i = 0; i < cur.length - 1; i++) {
+        const p0 = cur[i];
+        const p1 = cur[i + 1];
+        next.push(clampPt({ x: 0.75 * p0.x + 0.25 * p1.x, y: 0.75 * p0.y + 0.25 * p1.y }));
+        next.push(clampPt({ x: 0.25 * p0.x + 0.75 * p1.x, y: 0.25 * p0.y + 0.75 * p1.y }));
       }
-      return out;
+      if (keepEnds) next.push(cur[cur.length - 1]);
+      cur = next;
+    }
+    return cur;
+  }
+
+  function streamlinePoints(rawPts, streamlineAmount = 0.55) {
+    if (!rawPts || !rawPts.length) return [];
+    const pts = rawPts.map(clampPt);
+    if (pts.length === 1) return pts;
+
+    const s = Math.max(0, Math.min(0.92, Number(streamlineAmount) ?? 0.55));
+    const factor = 0.15 + (1 - s) * 0.7;
+
+    const out = [{ x: pts[0].x, y: pts[0].y }];
+    let prev = { x: pts[0].x, y: pts[0].y };
+
+    for (let i = 1; i < pts.length; i++) {
+      const cur = pts[i];
+      const dx = cur.x - prev.x;
+      const dy = cur.y - prev.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 1.2) continue;
+
+      const nextPt = clampPt({
+        x: prev.x + dx * factor,
+        y: prev.y + dy * factor
+      });
+      out.push(nextPt);
+      prev = nextPt;
     }
 
-    const out = [];
-    for (let i = 0; i < pts.length - 1; i++) {
-      const p0 = pts[Math.max(0, i - 1)];
-      const p1 = pts[i];
-      const p2 = pts[i + 1];
-      const p3 = pts[Math.min(pts.length - 1, i + 2)];
-      for (let s = 0; s < segmentsPerSpan; s++) {
-        const t = s / segmentsPerSpan;
-        const t2 = t * t;
-        const t3 = t2 * t;
-        const x =
-          0.5 *
-          (2 * p1.x +
-            (-p0.x + p2.x) * t +
-            (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
-            (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
-        const y =
-          0.5 *
-          (2 * p1.y +
-            (-p0.y + p2.y) * t +
-            (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 +
-            (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3);
-        out.push({ x, y });
-      }
+    const last = pts[pts.length - 1];
+    if (Math.hypot(last.x - prev.x, last.y - prev.y) > 0.8) {
+      out.push(last);
     }
-    out.push(pts[pts.length - 1]);
     return out;
   }
 
-  // Gently snap endpoints to penmanship guide lines & straighten near-plumb stems
-  function standardizeStrokePoints(rawPts, direction, enableStandardize = true) {
-    if (!rawPts || rawPts.length < 2) return rawPts || [];
-    let pts = douglasPeucker(rawPts, enableStandardize ? 3.2 : 1.5);
+  function applyGuideApproximation(pts, direction, guideSnapStrength = 0.75, enabled = true) {
+    if (!enabled || !pts || pts.length < 2) return (pts || []).map(clampPt);
+    const alpha = Math.max(0, Math.min(1, Number(guideSnapStrength) ?? 0.75));
+    if (alpha <= 0) return pts.map(clampPt);
 
-    if (enableStandardize && pts.length >= 2) {
-      const vertical = isVerticalDir(direction);
-      const snapTol = 11;
+    const out = pts.map((p) => ({ x: p.x, y: p.y }));
+    const vertical = isVerticalDir(direction);
+    const snapTol = 12;
 
-      // 1. Snap start/end points near guide lines
-      const snapPoint = (p) => {
-        const q = { x: p.x, y: p.y };
-        if (vertical) {
-          for (const gx of [METRICS.leftX, METRICS.spineX, METRICS.rightX]) {
-            if (Math.abs(q.x - gx) <= snapTol) { q.x = gx; break; }
-          }
-          for (const gy of [METRICS.vTopY, METRICS.vBotY]) {
-            if (Math.abs(q.y - gy) <= snapTol) { q.y = gy; break; }
-          }
-        } else {
-          for (const gy of [METRICS.topY, METRICS.midY, METRICS.baseY, METRICS.descY]) {
-            if (Math.abs(q.y - gy) <= snapTol) { q.y = gy; break; }
-          }
+    const snapCoord = (val, guides) => {
+      for (const g of guides) {
+        if (Math.abs(val - g) <= snapTol) return val + (g - val) * alpha;
+      }
+      return val;
+    };
+
+    if (!vertical) {
+      const hGuides = [METRICS.topY, METRICS.midY, METRICS.baseY, METRICS.descY];
+      out[0].y = snapCoord(out[0].y, hGuides);
+      out[out.length - 1].y = snapCoord(out[out.length - 1].y, hGuides);
+
+      const dx = Math.abs(out[out.length - 1].x - out[0].x);
+      const dy = Math.abs(out[out.length - 1].y - out[0].y);
+      if (dx > 24 && dy < 16) {
+        const avgY = out.reduce((s, p) => s + p.y, 0) / out.length;
+        const targetY = snapCoord(avgY, hGuides);
+        for (let i = 0; i < out.length; i++) {
+          out[i].y = out[i].y + (targetY - out[i].y) * (alpha * 0.75);
         }
-        return q;
-      };
+      }
+    } else {
+      const vGuides = [METRICS.leftX, METRICS.spineX, METRICS.rightX];
+      out[0].x = snapCoord(out[0].x, vGuides);
+      out[out.length - 1].x = snapCoord(out[out.length - 1].x, vGuides);
 
-      pts = pts.map((p, idx) => (idx === 0 || idx === pts.length - 1 ? snapPoint(p) : { x: p.x, y: p.y }));
-
-      // 2. Straighten near-vertical or near-horizontal straight stems (within 8 degrees)
-      if (pts.length === 2) {
-        const dx = pts[1].x - pts[0].x;
-        const dy = pts[1].y - pts[0].y;
-        const len = Math.hypot(dx, dy);
-        if (len > 22) {
-          const deg = Math.abs((Math.atan2(dy, dx) * 180) / Math.PI);
-          if (Math.abs(deg - 90) < 8) {
-            const avgX = (pts[0].x + pts[1].x) / 2;
-            pts[0].x = avgX;
-            pts[1].x = avgX;
-          } else if (deg < 8 || Math.abs(deg - 180) < 8) {
-            const avgY = (pts[0].y + pts[1].y) / 2;
-            pts[0].y = avgY;
-            pts[1].y = avgY;
-          }
+      const dx = Math.abs(out[out.length - 1].x - out[0].x);
+      const dy = Math.abs(out[out.length - 1].y - out[0].y);
+      if (dy > 24 && dx < 16) {
+        const avgX = out.reduce((s, p) => s + p.x, 0) / out.length;
+        const targetX = snapCoord(avgX, vGuides);
+        for (let i = 0; i < out.length; i++) {
+          out[i].x = out[i].x + (targetX - out[i].x) * (alpha * 0.75);
         }
       }
     }
 
-    return sampleCatmullRom(pts, 7);
+    return out.map(clampPt);
   }
 
-  function drawStyledStroke(ctx, st, styleKey, direction, autoStandardize, forExport = false) {
-    if (!st.points || !st.points.length) return;
-    ctx.save();
+  function closeCircularOrBowlStroke(pts, enabled = true) {
+    if (!enabled || !pts || pts.length < 6) return { points: (pts || []).map(clampPt), closed: false };
 
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    let sumX = 0, sumY = 0;
+    for (const p of pts) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+      sumX += p.x;
+      sumY += p.y;
+    }
+
+    const w = maxX - minX;
+    const h = maxY - minY;
+    if (w < 16 || h < 16) return { points: pts.map(clampPt), closed: false };
+
+    const cx = sumX / pts.length;
+    const cy = sumY / pts.length;
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    const endDist = Math.hypot(last.x - first.x, last.y - first.y);
+    const maxDim = Math.max(w, h);
+
+    let totalSweep = 0;
+    let prevAng = Math.atan2(pts[0].y - cy, pts[0].x - cx);
+    for (let i = 1; i < pts.length; i++) {
+      const ang = Math.atan2(pts[i].y - cy, pts[i].x - cx);
+      let d = ang - prevAng;
+      while (d > Math.PI) d -= Math.PI * 2;
+      while (d < -Math.PI) d += Math.PI * 2;
+      totalSweep += d;
+      prevAng = ang;
+    }
+
+    if (Math.abs(totalSweep) >= (210 * Math.PI) / 180 && endDist <= maxDim * 0.72) {
+      const out = pts.map((p) => ({ x: p.x, y: p.y }));
+      const blendSteps = Math.min(6, Math.max(2, Math.floor(out.length / 4)));
+      const anchor = { x: out[0].x, y: out[0].y };
+      for (let k = 1; k <= blendSteps; k++) {
+        const idx = out.length - blendSteps - 1 + k;
+        if (idx > 0 && idx < out.length) {
+          const t = k / blendSteps;
+          out[idx].x = out[idx].x + (anchor.x - out[idx].x) * t;
+          out[idx].y = out[idx].y + (anchor.y - out[idx].y) * t;
+        }
+      }
+      out.push({ x: anchor.x, y: anchor.y });
+      return { points: out.map(clampPt), closed: true };
+    }
+
+    return { points: pts.map(clampPt), closed: false };
+  }
+
+  // Returns an array of rings: [outerRing] for open strokes, or [outerRing, innerHoleRing] for closed circular loops
+  function buildFreehandRings(rawPts, baseSize, styleKey, cfg) {
+    const streamlined = streamlinePoints(rawPts, Number(cfg.streamline ?? 0.55));
+    if (!streamlined.length) return [];
+
+    const sz = Math.max(3, Math.min(18, Number(baseSize) || 8));
+    if (streamlined.length === 1) {
+      const p = streamlined[0];
+      const r = sz * 0.65;
+      const ring = [];
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2;
+        ring.push(clampPt({ x: p.x + Math.cos(a) * r, y: p.y + Math.sin(a) * r }));
+      }
+      return [ring];
+    }
+
+    const simplified = ramerDouglasPeucker(streamlined, 1.15);
+    const guideAligned = applyGuideApproximation(
+      simplified,
+      cfg.direction || 'horizontal-ltr',
+      Number(cfg.guideSnapStrength ?? 0.75),
+      cfg.autoStandardize !== false
+    );
+    const loopRes = closeCircularOrBowlStroke(guideAligned, cfg.closeCircles !== false);
+    const spine =
+      loopRes.points.length >= 3
+        ? chaikinSmooth(loopRes.points, Math.max(1, Math.round(1 + Number(cfg.smoothing ?? 0.55) * 2)), true)
+        : loopRes.points;
+
+    const isClosedLoop =
+      loopRes.closed ||
+      (spine.length >= 4 && Math.hypot(spine[spine.length - 1].x - spine[0].x, spine[spine.length - 1].y - spine[0].y) < 3);
+
+    const outerPts = [];
+    const innerPts = [];
+
+    const nibBiasAngle =
+      styleKey === 'tengwar'
+        ? (22 * Math.PI) / 180
+        : styleKey === 'naveid'
+        ? (32 * Math.PI) / 180
+        : styleKey === 'tinta'
+        ? (50 * Math.PI) / 180
+        : 0;
+
+    for (let i = 0; i < spine.length; i++) {
+      const prev = spine[i === 0 ? (isClosedLoop ? spine.length - 2 : 0) : i - 1];
+      const next = spine[i === spine.length - 1 ? (isClosedLoop ? 1 : spine.length - 1) : i + 1];
+      const tx = next.x - prev.x;
+      const ty = next.y - prev.y;
+      const tLen = Math.hypot(tx, ty) || 1;
+      const ux = tx / tLen;
+      const uy = ty / tLen;
+
+      let nx = -uy;
+      let ny = ux;
+
+      const tNorm = spine.length > 1 ? i / (spine.length - 1) : 0.5;
+      let radius = sz * 0.5;
+
+      if (styleKey === 'times') {
+        const stress = Math.abs(uy);
+        radius = sz * (0.24 + 0.36 * stress);
+      } else if (styleKey === 'tengwar') {
+        const swell = 0.85 + 0.25 * Math.sin(tNorm * Math.PI);
+        radius = sz * 0.52 * swell;
+        nx = nx * 0.82 + Math.cos(nibBiasAngle) * 0.18;
+        ny = ny * 0.82 - Math.sin(nibBiasAngle) * 0.18;
+        const nLen = Math.hypot(nx, ny) || 1;
+        nx /= nLen;
+        ny /= nLen;
+      } else if (styleKey === 'naveid') {
+        radius = sz * 0.52;
+        nx = nx * 0.72 + Math.cos(nibBiasAngle) * 0.28;
+        ny = ny * 0.72 - Math.sin(nibBiasAngle) * 0.28;
+        const nLen = Math.hypot(nx, ny) || 1;
+        nx /= nLen;
+        ny /= nLen;
+      } else if (styleKey === 'tinta') {
+        const taper =
+          tNorm < 0.12
+            ? 0.45 + (tNorm / 0.12) * 0.55
+            : tNorm > 0.88
+            ? 0.45 + ((1 - tNorm) / 0.12) * 0.55
+            : 1.0 + 0.22 * Math.sin(((tNorm - 0.12) / 0.76) * Math.PI);
+        radius = sz * 0.52 * taper;
+      } else if (styleKey === 'cursive') {
+        radius = sz * 0.46;
+      } else {
+        radius = sz * 0.5;
+      }
+
+      outerPts.push(clampPt({ x: spine[i].x + nx * radius, y: spine[i].y + ny * radius }));
+      innerPts.push(clampPt({ x: spine[i].x - nx * radius, y: spine[i].y - ny * radius }));
+    }
+
+    // If this is a closed circular/bowl loop, keep the center hollow by returning outer + inner hole rings
+    if (isClosedLoop && outerPts.length >= 6 && innerPts.length >= 6) {
+      const smoothIter = Math.max(1, Math.round(Number(cfg.smoothing ?? 0.55) * 2));
+      const cleanOuter = chaikinSmooth(outerPts, smoothIter, false);
+      const cleanInner = chaikinSmooth(innerPts, smoothIter, false).reverse();
+      return [cleanOuter, cleanInner];
+    }
+
+    // Otherwise build a single closed stroke-width ribbon polygon for an open stroke
+    const endSpine = spine[spine.length - 1];
+    const endLeft = outerPts[outerPts.length - 1];
+    const endRight = innerPts[innerPts.length - 1];
+    const endR = Math.hypot(endLeft.x - endSpine.x, endLeft.y - endSpine.y);
+    const aStart = Math.atan2(endLeft.y - endSpine.y, endLeft.x - endSpine.x);
+    const aEnd = Math.atan2(endRight.y - endSpine.y, endRight.x - endSpine.x);
+    let sweep = aEnd - aStart;
+    if (sweep <= 0) sweep += Math.PI * 2;
+    if (sweep > Math.PI) sweep -= Math.PI * 2;
+
+    const endCap = [];
+    for (let k = 1; k < 5; k++) {
+      const ang = aStart + (sweep * k) / 5;
+      endCap.push(clampPt({ x: endSpine.x + Math.cos(ang) * endR, y: endSpine.y + Math.sin(ang) * endR }));
+    }
+
+    const startSpine = spine[0];
+    const startRight = innerPts[0];
+    const startLeft = outerPts[0];
+    const startR = Math.hypot(startRight.x - startSpine.x, startRight.y - startSpine.y);
+    const sA0 = Math.atan2(startRight.y - startSpine.y, startRight.x - startSpine.x);
+    const sA1 = Math.atan2(startLeft.y - startSpine.y, startLeft.x - startSpine.x);
+    let sSweep = sA1 - sA0;
+    if (sSweep <= 0) sSweep += Math.PI * 2;
+    if (sSweep > Math.PI) sSweep -= Math.PI * 2;
+
+    const startCap = [];
+    for (let k = 1; k < 5; k++) {
+      const ang = sA0 + (sSweep * k) / 5;
+      startCap.push(clampPt({ x: startSpine.x + Math.cos(ang) * startR, y: startSpine.y + Math.sin(ang) * startR }));
+    }
+
+    const polygon = [...outerPts, ...endCap, ...innerPts.slice().reverse(), ...startCap];
+    return [chaikinSmooth(polygon, Math.max(1, Math.round(Number(cfg.smoothing ?? 0.55) * 2)), false)];
+  }
+
+  function traceRingMidpoints(ctx, ring) {
+    if (!ring || ring.length < 3) return;
+    if (ring.length === 3) {
+      ctx.moveTo(ring[0].x, ring[0].y);
+      ctx.lineTo(ring[1].x, ring[1].y);
+      ctx.lineTo(ring[2].x, ring[2].y);
+      ctx.closePath();
+      return;
+    }
+    const m0x = (ring[0].x + ring[1].x) * 0.5;
+    const m0y = (ring[0].y + ring[1].y) * 0.5;
+    ctx.moveTo(m0x, m0y);
+    for (let i = 1; i < ring.length; i++) {
+      const cur = ring[i];
+      const nxt = ring[(i + 1) % ring.length];
+      ctx.quadraticCurveTo(cur.x, cur.y, (cur.x + nxt.x) * 0.5, (cur.y + nxt.y) * 0.5);
+    }
+    ctx.closePath();
+  }
+
+  function drawTranslatedStroke(ctx, st, cfg, forExport = false) {
+    if (!st.points || !st.points.length) return;
     if (st.tool === 'eraser') {
+      ctx.save();
       ctx.globalCompositeOperation = forExport ? 'destination-out' : 'source-over';
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = st.size * 2;
+      ctx.lineWidth = (st.size || 8) * 2;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.beginPath();
@@ -214,166 +473,39 @@ window.StudioConlang = (() => {
       return;
     }
 
-    const color = st.color || '#0f172a';
-    const baseSize = Math.max(4, Number(st.size) || 8);
+    const styleKey = cfg.fontStyle || 'tengwar';
+    const ptsToUse =
+      styleKey === 'cursive'
+        ? st.points.map((p) => clampPt({ x: p.x - (p.y - METRICS.baseY) * 0.16, y: p.y }))
+        : st.points;
 
-    if (styleKey === 'raw') {
-      ctx.strokeStyle = color;
-      ctx.lineWidth = baseSize;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.beginPath();
-      ctx.moveTo(st.points[0].x, st.points[0].y);
-      for (let i = 1; i < st.points.length; i++) ctx.lineTo(st.points[i].x, st.points[i].y);
-      ctx.stroke();
-      ctx.restore();
-      return;
+    const rings = buildFreehandRings(ptsToUse, st.size || 8, styleKey, cfg);
+    if (!rings.length) return;
+
+    ctx.save();
+    ctx.fillStyle = st.color || '#0f172a';
+    ctx.beginPath();
+    for (const ring of rings) {
+      traceRingMidpoints(ctx, ring);
     }
-
-    const pts = standardizeStrokePoints(st.points, direction, autoStandardize);
-    ctx.fillStyle = color;
-    ctx.strokeStyle = color;
-
-    if (pts.length === 1) {
-      const p = pts[0];
-      const r = baseSize * 0.85;
-      if (styleKey === 'naveid' || styleKey === 'tinta') {
-        ctx.beginPath();
-        ctx.moveTo(p.x, p.y - r);
-        ctx.lineTo(p.x + r, p.y);
-        ctx.lineTo(p.x, p.y + r);
-        ctx.lineTo(p.x - r, p.y);
-        ctx.closePath();
-        ctx.fill();
-      } else {
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
-      return;
-    }
-
-    if (styleKey === 'times') {
-      // TIMES NEW ROMAN: High-contrast vertical stress + symmetrical bracketed serifs on vertical/diagonal ends
-      for (let i = 0; i < pts.length - 1; i++) {
-        const p0 = pts[i];
-        const p1 = pts[i + 1];
-        const dx = p1.x - p0.x;
-        const dy = p1.y - p0.y;
-        const len = Math.hypot(dx, dy) || 1;
-        const angle = Math.atan2(dy, dx);
-        const stress = Math.pow(Math.abs(Math.sin(angle)), 1.25);
-        const w = baseSize * (0.34 + 1.12 * stress);
-        const nx = (-dy / len) * (w / 2);
-        const ny = (dx / len) * (w / 2);
-
-        ctx.beginPath();
-        ctx.moveTo(p0.x + nx, p0.y + ny);
-        ctx.lineTo(p1.x + nx, p1.y + ny);
-        ctx.lineTo(p1.x - nx, p1.y - ny);
-        ctx.lineTo(p0.x - nx, p0.y - ny);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.beginPath();
-        ctx.arc(p0.x, p0.y, w / 2, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      const drawBracketedSerif = (endPt, neighborPt) => {
-        const dx = endPt.x - neighborPt.x;
-        const dy = endPt.y - neighborPt.y;
-        const len = Math.hypot(dx, dy) || 1;
-        // Only apply classical serifs on vertical or diagonal stems (not flat horizontal crossbars)
-        if (Math.abs(dy / len) < 0.45) return;
-        const ux = dx / len;
-        const uy = dy / len;
-        const px = -uy;
-        const py = ux;
-        const serifHalfLen = baseSize * 1.45;
-        const serifThick = Math.max(2.0, baseSize * 0.3);
-
-        ctx.beginPath();
-        ctx.moveTo(endPt.x + px * serifHalfLen, endPt.y + py * serifHalfLen);
-        ctx.lineTo(endPt.x - px * serifHalfLen, endPt.y - py * serifHalfLen);
-        ctx.lineTo(endPt.x - px * serifHalfLen - ux * serifThick, endPt.y - py * serifHalfLen - uy * serifThick);
-        ctx.lineTo(endPt.x - ux * (serifThick * 2.4), endPt.y - uy * (serifThick * 2.4));
-        ctx.lineTo(endPt.x + px * serifHalfLen - ux * serifThick, endPt.y + py * serifHalfLen - uy * serifThick);
-        ctx.closePath();
-        ctx.fill();
-      };
-
-      if (pts.length >= 5) {
-        drawBracketedSerif(pts[0], pts[Math.min(4, pts.length - 1)]);
-        drawBracketedSerif(pts[pts.length - 1], pts[Math.max(0, pts.length - 5)]);
-      }
-    } else if (styleKey === 'naveid') {
-      // NAVEID ARABIC: Modern geometric 35° qalam ribbon with clean chiseled terminals
-      const nibAngle = (35 * Math.PI) / 180;
-      const halfNib = baseSize * 0.92;
-      const rx = Math.cos(nibAngle) * halfNib;
-      const ry = -Math.sin(nibAngle) * halfNib;
-
-      for (let i = 0; i < pts.length - 1; i++) {
-        const p0 = pts[i];
-        const p1 = pts[i + 1];
-        ctx.beginPath();
-        ctx.moveTo(p0.x - rx, p0.y - ry);
-        ctx.lineTo(p0.x + rx, p0.y + ry);
-        ctx.lineTo(p1.x + rx, p1.y + ry);
-        ctx.lineTo(p1.x - rx, p1.y - ry);
-        ctx.closePath();
-        ctx.fill();
-      }
-    } else if (styleKey === 'tinta') {
-      // TINTA ARABIC: Fluid 52° ink-brush with smooth mid-stroke swell & tapered entry/exit finials
-      const nibAngle = (52 * Math.PI) / 180;
-      const total = pts.length - 1;
-
-      for (let i = 0; i < total; i++) {
-        const p0 = pts[i];
-        const p1 = pts[i + 1];
-        const t0 = i / total;
-        const t1 = (i + 1) / total;
-        const taper = (t) => {
-          if (t < 0.16) return 0.26 + (t / 0.16) * 0.94;
-          if (t > 0.84) return 0.26 + ((1 - t) / 0.16) * 0.94;
-          return 1.2 + 0.26 * Math.sin(t * Math.PI);
-        };
-        const r0 = baseSize * 0.88 * taper(t0);
-        const r1 = baseSize * 0.88 * taper(t1);
-        const rx0 = Math.cos(nibAngle) * r0;
-        const ry0 = -Math.sin(nibAngle) * r0;
-        const rx1 = Math.cos(nibAngle) * r1;
-        const ry1 = -Math.sin(nibAngle) * r1;
-
-        ctx.beginPath();
-        ctx.moveTo(p0.x - rx0, p0.y - ry0);
-        ctx.lineTo(p0.x + rx0, p0.y + ry0);
-        ctx.lineTo(p1.x + rx1, p1.y + ry1);
-        ctx.lineTo(p1.x - rx1, p1.y - ry1);
-        ctx.closePath();
-        ctx.fill();
-      }
-    }
-
+    // Use evenodd fill so inner counter loops stay hollow/transparent
+    ctx.fill('evenodd');
     ctx.restore();
   }
 
-  function renderGlyphStrokesToDataUrl(strokes, styleKey, direction, autoStandardize) {
+  function renderTranslatedGlyphDataUrl(rawStrokes, cfg) {
     const off = document.createElement('canvas');
     off.width = METRICS.canvasSize;
     off.height = METRICS.canvasSize;
     const octx = off.getContext('2d');
     octx.clearRect(0, 0, off.width, off.height);
-    for (const st of strokes || []) {
-      drawStyledStroke(octx, st, styleKey, direction, autoStandardize, true);
+    for (const st of rawStrokes || []) {
+      drawTranslatedStroke(octx, st, cfg, true);
     }
     return off.toDataURL('image/png');
   }
 
-  // ==================== PROPORTIONAL OPENTYPE CONTOUR TRACER ====================
+  // ==================== OPENTYPE (.OTF) VECTORIZER & COMPILER ====================
   function loadImageAsync(dataUrl) {
     return new Promise((resolve, reject) => {
       const img = new Image();
@@ -383,9 +515,19 @@ window.StudioConlang = (() => {
     });
   }
 
-  async function vectorizeGlyphImageToOpenTypePath(dataUrl, opentypeLib, threshold = 175, direction = 'horizontal-ltr') {
+  function signedArea2D(pts) {
+    let area = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      area += a.x * b.y - b.x * a.y;
+    }
+    return area * 0.5;
+  }
+
+  async function vectorizeGlyphImageToOpenTypePath(dataUrl, opentypeLib, threshold = 175, direction = 'horizontal-ltr', connectable = false) {
     const img = await loadImageAsync(dataUrl);
-    const N = 96;
+    const N = 128;
     const off = document.createElement('canvas');
     off.width = N;
     off.height = N;
@@ -395,23 +537,24 @@ window.StudioConlang = (() => {
     const data = octx.getImageData(0, 0, N, N).data;
 
     const grid = Array.from({ length: N }, () => new Uint8Array(N));
-    let minX = N, maxX = -1;
+    let minX = N, maxX = -1, minY = N, maxY = -1;
     for (let y = 0; y < N; y++) {
       for (let x = 0; x < N; x++) {
         const idx = (y * N + x) * 4;
-        const a = data[idx + 3];
-        if (a < 40) continue;
+        if (data[idx + 3] < 35) continue;
         const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
         if (lum < threshold) {
           grid[y][x] = 1;
           if (x < minX) minX = x;
           if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
         }
       }
     }
 
     const path = new opentypeLib.Path();
-    if (maxX < minX) return { path, advanceWidth: 500 };
+    if (maxX < minX || maxY < minY) return { path, advanceWidth: 500 };
 
     const adj = new Map();
     const addEdge = (x1, y1, x2, y2) => {
@@ -439,71 +582,56 @@ window.StudioConlang = (() => {
         while (cur && !cur.used) {
           cur.used = true;
           pts.push({ x: cur.x2, y: cur.y2 });
-          const nextList = adj.get(`${cur.x2},${cur.y2}`) || [];
+          const nextList = adj.get(`${cur.x2},${cur.x2}`) || [];
           cur = nextList.find((e) => !e.used) || null;
         }
-        if (pts.length > 3) {
+        if (pts.length > 4) {
           pts.pop();
           loops.push(pts);
         }
       }
     }
 
-    const simplifyLoop = (pts) => {
-      const out = [];
-      const len = pts.length;
-      for (let i = 0; i < len; i++) {
-        const p0 = pts[(i - 1 + len) % len];
-        const p1 = pts[i];
-        const p2 = pts[(i + 1) % len];
-        const cross = (p1.x - p0.x) * (p2.y - p1.y) - (p1.y - p0.y) * (p2.x - p1.x);
-        if (cross !== 0) out.push(p1);
-      }
-      return out;
-    };
-
-    const smoothLoop = (pts, passes = 2) => {
-      let cur = pts;
-      for (let p = 0; p < passes; p++) {
-        if (cur.length < 4) return cur;
-        const out = [];
-        const len = cur.length;
-        for (let i = 0; i < len; i++) {
-          const a = cur[i];
-          const b = cur[(i + 1) % len];
-          out.push({ x: a.x * 0.75 + b.x * 0.25, y: a.y * 0.75 + b.y * 0.25 });
-          out.push({ x: a.x * 0.25 + b.x * 0.75, y: a.y * 0.25 + b.y * 0.75 });
-        }
-        cur = out;
-      }
-      return cur;
-    };
-
-    // Map canvas penmanship lines directly to exact OpenType vertical metrics:
-    // Horizontal: baseY (190/260) -> y=0, topY (46/260) -> y=760, descY (236/260) -> y=-240
     const vertical = isVerticalDir(direction);
-    const scale = vertical ? 920 / N : (760 / (METRICS.baseY - METRICS.topY)) * (METRICS.canvasSize / N);
+    const glyphSpanW = Math.max(8, maxX - minX + 1);
+    const glyphSpanH = Math.max(8, maxY - minY + 1);
+    const scale = Math.min(820 / glyphSpanW, 760 / glyphSpanH);
     const baselineInGrid = (METRICS.baseY / METRICS.canvasSize) * N;
-    const xShift = vertical ? (1000 - (maxX - minX + 1) * scale) / 2 - minX * scale : 55 - minX * scale;
+    const xShift = vertical ? (1000 - glyphSpanW * scale) / 2 - minX * scale : 24 - minX * scale;
 
     for (const rawLoop of loops) {
-      const simp = simplifyLoop(rawLoop);
+      const simp = ramerDouglasPeucker(rawLoop, 1.1);
       if (simp.length < 3) continue;
-      const smoothed = smoothLoop(simp, 2);
-      smoothed.forEach((pt, i) => {
-        const fx = Math.round(xShift + pt.x * scale);
-        const fy = vertical
-          ? Math.round(800 - pt.y * scale)
-          : Math.round((baselineInGrid - pt.y) * scale);
-        if (i === 0) path.moveTo(fx, fy);
-        else path.lineTo(fx, fy);
-      });
+      let smoothPts = chaikinSmooth(simp, 1, false).map((pt) => ({
+        x: Math.round(Math.max(10, Math.min(940, xShift + pt.x * scale))),
+        y: Math.round(
+          Math.max(-220, Math.min(820, vertical ? 760 - (pt.y - minY) * scale : (baselineInGrid - pt.y) * scale))
+        )
+      }));
+      if (smoothPts.length < 3) continue;
+
+      // Ensure outer contours are counter-clockwise (> 0) and inner hole contours are clockwise (< 0) in font coordinates
+      const area = signedArea2D(smoothPts);
+      const isInnerHole = Math.abs(area) < glyphSpanW * glyphSpanH * scale * scale * 0.35 && area < 0;
+      if (isInnerHole && area > 0) smoothPts = smoothPts.reverse();
+
+      const m0x = Math.round((smoothPts[0].x + smoothPts[1].x) * 0.5);
+      const m0y = Math.round((smoothPts[0].y + smoothPts[1].y) * 0.5);
+      path.moveTo(m0x, m0y);
+
+      for (let i = 1; i < smoothPts.length; i++) {
+        const cur = smoothPts[i];
+        const nxt = smoothPts[(i + 1) % smoothPts.length];
+        const midX = Math.round((cur.x + nxt.x) * 0.5);
+        const midY = Math.round((cur.y + nxt.y) * 0.5);
+        path.quadraticCurveTo(cur.x, cur.y, midX, midY);
+      }
       path.close();
     }
 
     const advanceWidth = vertical
-      ? 1000
-      : Math.max(300, Math.min(1000, Math.round((maxX - minX + 1) * scale + 110)));
+      ? (connectable ? 860 : 1000)
+      : Math.max(240, Math.min(960, Math.round(glyphSpanW * scale + (connectable ? 24 : 95))));
     return { path, advanceWidth };
   }
 
@@ -516,34 +644,22 @@ window.StudioConlang = (() => {
 
   async function compileAndLoadConlangFont(cl) {
     const opentypeLib = await ensureOpenTypeLoaded();
-    const threshold = Number(cl.scriptConfig?.scanThreshold ?? 175);
-    const styleKey = cl.scriptConfig?.fontStyle || 'times';
-    const dir = cl.scriptConfig?.direction || 'horizontal-ltr';
-    const autoStd = cl.scriptConfig?.autoStandardize !== false;
+    const cfg = cl.scriptConfig || {};
+    const threshold = Number(cfg.scanThreshold ?? 175);
+    const styleKey = cfg.fontStyle || 'tengwar';
+    const dir = cfg.direction || 'horizontal-ltr';
+    const connectable = Boolean(cfg.connectable);
 
-    const notdefGlyph = new opentypeLib.Glyph({
-      name: '.notdef',
-      unicode: 0,
-      advanceWidth: 600,
-      path: new opentypeLib.Path()
-    });
-
-    const spaceGlyph = new opentypeLib.Glyph({
-      name: 'space',
-      unicode: 32,
-      advanceWidth: 360,
-      path: new opentypeLib.Path()
-    });
-
+    const notdefGlyph = new opentypeLib.Glyph({ name: '.notdef', unicode: 0, advanceWidth: 600, path: new opentypeLib.Path() });
+    const spaceGlyph = new opentypeLib.Glyph({ name: 'space', unicode: 32, advanceWidth: 420, path: new opentypeLib.Path() });
     const fontGlyphs = [notdefGlyph, spaceGlyph];
     const usedUnicodes = new Set([0, 32]);
 
-    for (let i = 0; i < (cl.glyphs || []).length; i++) {
-      const g = cl.glyphs[i];
+    for (const g of cl.glyphs || []) {
       if (!g.translit) continue;
-
-      if (Array.isArray(g.strokes) && g.strokes.length) {
-        g.dataUrl = renderGlyphStrokesToDataUrl(g.strokes, styleKey, dir, autoStd);
+      const sourceStrokes = Array.isArray(g.rawStrokes) && g.rawStrokes.length ? g.rawStrokes : g.strokes;
+      if (Array.isArray(sourceStrokes) && sourceStrokes.length) {
+        g.dataUrl = renderTranslatedGlyphDataUrl(sourceStrokes, cfg);
       }
       if (!g.dataUrl) continue;
 
@@ -551,7 +667,7 @@ window.StudioConlang = (() => {
       if (!cp || usedUnicodes.has(cp)) continue;
       usedUnicodes.add(cp);
 
-      const { path, advanceWidth } = await vectorizeGlyphImageToOpenTypePath(g.dataUrl, opentypeLib, threshold, dir);
+      const { path, advanceWidth } = await vectorizeGlyphImageToOpenTypePath(g.dataUrl, opentypeLib, threshold, dir, connectable);
       fontGlyphs.push(
         new opentypeLib.Glyph({
           name: `uni${cp.toString(16).toUpperCase().padStart(4, '0')}`,
@@ -562,7 +678,7 @@ window.StudioConlang = (() => {
       );
     }
 
-    const safeFamily = `ConlangFont_${cl.id.replace(/[^a-zA-Z0-9]/g, '')}_${styleKey}_${Date.now()}`;
+    const safeFamily = `ConlangFont_${cl.id.replace(/[^a-zA-Z0-9]/g, '')}_${styleKey}_${connectable ? 'conn' : 'sep'}_${Date.now()}`;
     const font = new opentypeLib.Font({
       familyName: `${(cl.name || 'ConlangScript').replace(/[^a-zA-Z0-9 ]/g, '').trim() || 'ConlangScript'} ${styleKey}`,
       styleName: 'Regular',
@@ -583,6 +699,9 @@ window.StudioConlang = (() => {
       fontFamily: safeFamily,
       styleKey,
       direction: dir,
+      connectable,
+      guideSnapStrength: Number(cfg.guideSnapStrength ?? 0.75),
+      closeCircles: cfg.closeCircles !== false,
       buffer,
       base64,
       glyphCount: fontGlyphs.length - 2
@@ -960,14 +1079,15 @@ window.StudioConlang = (() => {
     body.querySelectorAll('.lx-del').forEach((b) => (b.onclick = () => { cl.lexicon.splice(Number(b.dataset.i), 1); StudioStore.saveNow(); renderLexiconTab(body, cl); }));
   }
 
-  // ==================== FORMAL OPENTYPE (.OTF) FONT CREATOR WITH AUTO-ROTATING PENMANSHIP GUIDES ====================
+  // ==================== GUIDE-AWARE & HOLLOW-LOOP OPENTYPE (.OTF) CREATOR ====================
   function renderGlyphScannerTab(body, cl) {
     ensureConlangArrays(cl);
     const cfg = cl.scriptConfig;
 
     let brushTool = 'pen';
     let brushSize = 8;
-    let strokes = [];
+    let rawStrokes = [];
+    let showTranslatedAfterDraw = false;
     let activeStroke = null;
     let editingGlyphIdx = null;
     let bgImageObj = null;
@@ -975,72 +1095,85 @@ window.StudioConlang = (() => {
     const cachedFont = compiledFontCache.get(cl.id);
 
     body.innerHTML = `
-      <!-- Top Formal Font Style, Direction & Compiler Bar -->
       <div class="card" style="border-left:4px solid #38bdf8;">
         <div class="row" style="justify-content:space-between;gap:8px;margin-bottom:6px;">
           <div class="row">
-            <label style="font-size:12px;"><strong>Typographic Font Style:</strong>
+            <label style="font-size:12px;"><strong>Font Style:</strong>
               <select id="sc-style" style="font-weight:700;">
-                <option value="times" ${cfg.fontStyle === 'times' ? 'selected' : ''}>🏛️ Times New Roman (Classical High-Contrast Serif)</option>
-                <option value="naveid" ${cfg.fontStyle === 'naveid' ? 'selected' : ''}>✒️ Naveid Arabic (Modern Geometric 35° Qalam)</option>
-                <option value="tinta" ${cfg.fontStyle === 'tinta' ? 'selected' : ''}>🖌️ Tinta Arabic (Expressive Tapered Ink Calligraphy)</option>
-                <option value="raw" ${cfg.fontStyle === 'raw' ? 'selected' : ''}>✏️ Raw Hand-Drawn / Exact Scan</option>
+                <option value="tengwar" ${cfg.fontStyle === 'tengwar' ? 'selected' : ''}>✨ Quenya & Sindarin (Tengwar Script)</option>
+                <option value="times" ${cfg.fontStyle === 'times' ? 'selected' : ''}>🏛️ Times New Roman (Serif)</option>
+                <option value="naveid" ${cfg.fontStyle === 'naveid' ? 'selected' : ''}>✒️ Naveid Arabic (32° Qalam)</option>
+                <option value="tinta" ${cfg.fontStyle === 'tinta' ? 'selected' : ''}>🖌️ Tinta Arabic (Tapered Ink)</option>
+                <option value="cursive" ${cfg.fontStyle === 'cursive' ? 'selected' : ''}>🖋️ Textbook Cursive (Slanted Script)</option>
+                <option value="raw" ${cfg.fontStyle === 'raw' ? 'selected' : ''}>✏️ Raw / Exact Scan</option>
               </select>
             </label>
-            <label style="font-size:12px;"><strong>Script Direction:</strong>
+            <label style="font-size:12px;"><strong>Direction:</strong>
               <select id="sc-dir" style="font-weight:700;">
-                <option value="horizontal-ltr" ${cfg.direction === 'horizontal-ltr' ? 'selected' : ''}>➡⬇ Horizontal Left-to-Right (Latin / Serif)</option>
-                <option value="horizontal-rtl" ${cfg.direction === 'horizontal-rtl' ? 'selected' : ''}>⬅⬇ Horizontal Right-to-Left (Arabic / Hebrew)</option>
-                <option value="vertical-lr" ${cfg.direction === 'vertical-lr' ? 'selected' : ''}>⬇➡ Top-to-Bottom, Left-to-Right (Mongolian)</option>
-                <option value="vertical-rl" ${cfg.direction === 'vertical-rl' ? 'selected' : ''}>⬇⬅ Top-to-Bottom, Right-to-Left (CJK)</option>
+                <option value="horizontal-ltr" ${cfg.direction === 'horizontal-ltr' ? 'selected' : ''}>➡⬇ Horizontal L→R</option>
+                <option value="horizontal-rtl" ${cfg.direction === 'horizontal-rtl' ? 'selected' : ''}>⬅⬇ Horizontal R→L</option>
+                <option value="vertical-lr" ${cfg.direction === 'vertical-lr' ? 'selected' : ''}>⬇➡ Vertical Top→Bottom L→R (Mongolian)</option>
+                <option value="vertical-rl" ${cfg.direction === 'vertical-rl' ? 'selected' : ''}>⬇⬅ Vertical Top→Bottom R→L (CJK)</option>
               </select>
             </label>
             <label style="font-size:12px;">Size:
-              <input id="sc-gsize" type="number" min="20" max="96" value="${cfg.glyphSize || 56}" style="width:58px;" /> px
+              <input id="sc-gsize" type="number" min="20" max="96" value="${cfg.glyphSize || 56}" style="width:56px;" /> px
             </label>
           </div>
           <div class="row">
-            <button type="button" class="btn" id="sc-build-font">⚡ Transform & Compile Font (.otf)</button>
+            <button type="button" class="btn" id="sc-build-font">⚡ Recompile Font (.otf)</button>
             <button type="button" class="btn secondary" id="sc-download-otf" ${cachedFont ? '' : 'disabled'}>💾 Download .otf Font</button>
           </div>
         </div>
-        <div class="row" style="justify-content:space-between;">
+        <div class="row" style="justify-content:space-between;gap:12px;">
           <div id="sc-font-status" style="font-size:11.5px;color:var(--muted);">
             ${
               cachedFont
-                ? `✅ Active typable OpenType font loaded in "${cfg.fontStyle}" style (${cachedFont.glyphCount} letters).`
-                : 'Draw letters using the Top, Midline, and Bottom penmanship guides—they automatically standardize into your chosen font style.'
+                ? `✅ Typable font ready (${cachedFont.styleKey}, ${cachedFont.glyphCount} letters).`
+                : 'Uses textbook guide lines for alignment and keeps circular/bowl loops hollow while connecting ends.'
             }
           </div>
-          <label style="font-size:11.5px;cursor:pointer;">
-            <input type="checkbox" id="sc-std-chk" ${cfg.autoStandardize !== false ? 'checked' : ''} /> Auto-Standardize Stems & Snap to Guides
-          </label>
+          <div class="row" style="gap:10px;">
+            <label style="font-size:11.5px;">Guide Align:
+              <input id="sc-guide-range" type="range" min="0" max="100" value="${Math.round((cfg.guideSnapStrength ?? 0.75) * 100)}" style="width:58px;vertical-align:middle;" />
+            </label>
+            <label style="font-size:11.5px;cursor:pointer;">
+              <input type="checkbox" id="sc-close-chk" ${cfg.closeCircles !== false ? 'checked' : ''} /> Connect Circles (Hollow)
+            </label>
+            <label style="font-size:11.5px;cursor:pointer;">
+              <input type="checkbox" id="sc-conn-chk" ${cfg.connectable ? 'checked' : ''} /> Tight Spacing
+            </label>
+          </div>
         </div>
       </div>
 
       <div class="grid-2" style="align-items:start;">
-        <!-- Left: Visual Glyph Creator with Auto-Rotating Penmanship Lines -->
         <div class="card">
           <div class="row" style="justify-content:space-between;margin-bottom:8px;">
             <h3 style="margin:0;">✍️ Draw or Scan Letter Glyph</h3>
-            <span id="gc-edit-badge" class="pill" style="display:none;">Editing Letter</span>
+            <div class="row" style="gap:6px;">
+              <button type="button" class="btn ghost" id="gc-toggle-view" style="padding:2px 8px;font-size:11px;">
+                ${showTranslatedAfterDraw ? '✨ Font Outline' : '✏️ Raw Stroke'}
+              </button>
+              <span id="gc-edit-badge" class="pill" style="display:none;">Editing Letter</span>
+            </div>
           </div>
 
           <div class="row" style="margin-bottom:8px;gap:6px;">
-            <button type="button" class="btn" id="gc-tool-pen">✒️ Styled Pen</button>
+            <button type="button" class="btn" id="gc-tool-pen">✒️ Raw Pen</button>
             <button type="button" class="btn ghost" id="gc-tool-ers">🧹 Eraser</button>
             <label style="font-size:11.5px;">Weight:
-              <input id="gc-size" type="range" min="4" max="16" value="${brushSize}" style="width:70px;vertical-align:middle;" />
+              <input id="gc-size" type="range" min="4" max="16" value="${brushSize}" style="width:72px;vertical-align:middle;" />
             </label>
             <select id="gc-guide" style="font-size:11.5px;padding:4px 6px;">
-              <option value="auto-penmanship" ${cfg.guideMode === 'auto-penmanship' ? 'selected' : ''}>Guides: Penmanship (Auto-Rotates)</option>
-              <option value="grid" ${cfg.guideMode === 'grid' ? 'selected' : ''}>Guides: 4×4 Grid</option>
-              <option value="none" ${cfg.guideMode === 'none' ? 'selected' : ''}>No Guides</option>
+              <option value="textbook" ${cfg.guideMode === 'textbook' ? 'selected' : ''}>Textbook Lines (Auto-Rotate)</option>
+              <option value="grid" ${cfg.guideMode === 'grid' ? 'selected' : ''}>4×4 Grid</option>
+              <option value="none" ${cfg.guideMode === 'none' ? 'selected' : ''}>No Lines</option>
             </select>
           </div>
 
           <div style="display:flex;justify-content:center;padding:8px;background:var(--th-bg);border:1px solid var(--card-border);border-radius:6px;margin-bottom:10px;">
-            <canvas id="gc-canvas" width="260" height="260" style="background:#ffffff;border:2px solid #64748b;border-radius:4px;cursor:crosshair;touch-action:none;"></canvas>
+            <canvas id="gc-canvas" width="260" height="260" style="background:#ffffff;border:2px solid #475569;border-radius:4px;cursor:crosshair;touch-action:none;"></canvas>
           </div>
 
           <div class="row" style="justify-content:space-between;margin-bottom:10px;">
@@ -1054,19 +1187,18 @@ window.StudioConlang = (() => {
           </div>
 
           <div class="row" style="padding-top:8px;border-top:1px solid var(--td-border);">
-            <input id="gl-char" maxlength="2" placeholder="Keyboard Letter (e.g., a, A, k) *" style="flex:1;font-weight:700;" />
-            <button type="button" class="btn" id="gc-save-glyph">💾 Save Letter & Update Font</button>
+            <input id="gl-char" maxlength="2" placeholder="Keyboard Letter (e.g., a, b, d) *" style="flex:1;font-weight:700;" />
+            <button type="button" class="btn" id="gc-save-glyph">💾 Save & Translate to Font</button>
           </div>
         </div>
 
-        <!-- Right: Full-Width Real Typable Font Playground -->
         <div class="card">
           <div class="row" style="justify-content:space-between;margin-bottom:8px;">
             <h3 style="margin:0;">⌨️ Live Typable Font Playground</h3>
             <span class="pill" id="sc-dir-pill">${cfg.fontStyle.toUpperCase()} • ${cfg.direction}</span>
           </div>
           <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">
-            Click inside the parchment area below and <strong>type directly on your keyboard</strong>. Lowercase letters drawn between the dashed midline and baseline align automatically with tall uppercase letters.
+            Click inside the parchment area below and <strong>type directly on your keyboard</strong>.
           </div>
 
           <div id="sc-typable-editor" contenteditable="true" spellcheck="false"
@@ -1074,7 +1206,6 @@ window.StudioConlang = (() => {
         </div>
       </div>
 
-      <!-- Saved Font Character Map -->
       <div class="card">
         <h3 style="margin-top:0;">Font Character Map (${cl.glyphs.length} Letters)</h3>
         <div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(110px, 1fr));gap:10px;">
@@ -1093,7 +1224,7 @@ window.StudioConlang = (() => {
                 </div>`
                   )
                   .join('')
-              : '<p style="color:var(--muted);grid-column:1 / -1;">Draw or scan a glyph above, assign a keyboard letter (e.g., <code>a</code>), and click <strong>Save Letter & Update Font</strong>.</p>'
+              : '<p style="color:var(--muted);grid-column:1 / -1;">Draw or scan a glyph above, assign a keyboard letter (e.g., <code>d</code>), and click <strong>Save & Translate to Font</strong>.</p>'
           }
         </div>
       </div>
@@ -1112,11 +1243,12 @@ window.StudioConlang = (() => {
       const gSize = Number(cfg.glyphSize) || 56;
 
       if (dirPillEl) {
-        dirPillEl.textContent = `${(cfg.fontStyle || 'times').toUpperCase()} • ${dir}`;
+        dirPillEl.textContent = `${(cfg.fontStyle || 'tengwar').toUpperCase()} • ${dir}`;
       }
 
       typableEl.style.fontSize = `${gSize}px`;
       typableEl.style.fontFamily = activeFont ? `"${activeFont.fontFamily}", Georgia, serif` : 'Georgia, serif';
+      typableEl.style.letterSpacing = cfg.connectable ? '-0.03em' : '0.02em';
 
       if (dir === 'vertical-lr') {
         typableEl.style.writingMode = 'vertical-lr';
@@ -1150,12 +1282,12 @@ window.StudioConlang = (() => {
         statusEl.textContent = 'Add at least one drawn or scanned letter to compile a typable .otf font.';
         return;
       }
-      statusEl.textContent = `Standardizing glyphs into "${cfg.fontStyle}" style & compiling OpenType (.otf) font...`;
+      statusEl.textContent = `Translating glyphs into ${cfg.fontStyle} OpenType font...`;
       try {
         const res = await compileAndLoadConlangFont(cl);
         StudioStore.commit();
         downloadBtn.disabled = false;
-        statusEl.textContent = `✅ Compiled & loaded typable OpenType font in "${cfg.fontStyle}" style (${res.glyphCount} letters).`;
+        statusEl.textContent = `✅ Typable font ready (${res.styleKey}, ${res.glyphCount} letters).`;
         applyTypableEditorStyle();
         if (rerenderGrid) renderGlyphScannerTab(body, cl);
       } catch (err) {
@@ -1175,73 +1307,71 @@ window.StudioConlang = (() => {
         ctx.save();
         const vertical = isVerticalDir(cfg.direction);
 
-        if (cfg.guideMode === 'auto-penmanship') {
-          ctx.font = '10px Tahoma, sans-serif';
+        if (cfg.guideMode === 'textbook') {
+          ctx.font = 'bold 10px Tahoma, sans-serif';
           if (vertical) {
-            // ROTATED 90° VERTICAL PENMANSHIP GUIDES (Left Bound, Dashed Spine, Right Bound + Top/Bottom Joins)
-            ctx.strokeStyle = '#334155';
-            ctx.lineWidth = 1.2;
+            ctx.strokeStyle = 'rgba(30, 41, 59, 0.55)';
+            ctx.lineWidth = 1.4;
             ctx.setLineDash([]);
             ctx.beginPath();
             ctx.moveTo(METRICS.leftX, 0); ctx.lineTo(METRICS.leftX, canvas.height);
             ctx.moveTo(METRICS.rightX, 0); ctx.lineTo(METRICS.rightX, canvas.height);
             ctx.stroke();
 
-            ctx.strokeStyle = '#0284c7';
-            ctx.lineWidth = 1.2;
-            ctx.setLineDash([6, 5]);
+            ctx.strokeStyle = 'rgba(2, 132, 199, 0.75)';
+            ctx.lineWidth = 1.4;
+            ctx.setLineDash([6, 4]);
             ctx.beginPath();
             ctx.moveTo(METRICS.spineX, 0); ctx.lineTo(METRICS.spineX, canvas.height);
             ctx.stroke();
 
-            ctx.strokeStyle = 'rgba(220, 38, 38, 0.35)';
-            ctx.setLineDash([3, 4]);
+            ctx.strokeStyle = 'rgba(71, 85, 105, 0.5)';
+            ctx.setLineDash([3, 3]);
             ctx.beginPath();
             ctx.moveTo(0, METRICS.vTopY); ctx.lineTo(canvas.width, METRICS.vTopY);
             ctx.moveTo(0, METRICS.vBotY); ctx.lineTo(canvas.width, METRICS.vBotY);
             ctx.stroke();
 
-            ctx.fillStyle = '#64748b';
-            ctx.fillText('LEFT', METRICS.leftX - 30, 14);
-            ctx.fillStyle = '#0284c7';
-            ctx.fillText('SPINE', METRICS.spineX - 15, 14);
-            ctx.fillStyle = '#64748b';
-            ctx.fillText('RIGHT', METRICS.rightX + 4, 14);
+            ctx.fillStyle = '#1e293b';
+            ctx.fillText('TOP', METRICS.leftX - 24, 13);
+            ctx.fillStyle = '#0369a1';
+            ctx.fillText('MID', METRICS.spineX - 9, 13);
+            ctx.fillStyle = '#1e293b';
+            ctx.fillText('BOT', METRICS.rightX + 4, 13);
           } else {
-            // HORIZONTAL PENMANSHIP GUIDES (Solid Top, Dashed Midline, Solid Baseline, Faint Descender)
-            ctx.strokeStyle = '#334155';
-            ctx.lineWidth = 1.3;
+            ctx.strokeStyle = 'rgba(30, 41, 59, 0.55)';
+            ctx.lineWidth = 1.4;
             ctx.setLineDash([]);
             ctx.beginPath();
             ctx.moveTo(0, METRICS.topY); ctx.lineTo(canvas.width, METRICS.topY);
             ctx.moveTo(0, METRICS.baseY); ctx.lineTo(canvas.width, METRICS.baseY);
             ctx.stroke();
 
-            ctx.strokeStyle = '#0284c7';
-            ctx.lineWidth = 1.2;
-            ctx.setLineDash([6, 5]);
+            ctx.strokeStyle = 'rgba(2, 132, 199, 0.75)';
+            ctx.lineWidth = 1.4;
+            ctx.setLineDash([6, 4]);
             ctx.beginPath();
             ctx.moveTo(0, METRICS.midY); ctx.lineTo(canvas.width, METRICS.midY);
             ctx.stroke();
 
-            ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
-            ctx.setLineDash([2, 4]);
+            ctx.strokeStyle = 'rgba(71, 85, 105, 0.55)';
+            ctx.setLineDash([3, 3]);
             ctx.beginPath();
             ctx.moveTo(0, METRICS.descY); ctx.lineTo(canvas.width, METRICS.descY);
             ctx.stroke();
 
-            ctx.fillStyle = '#64748b';
+            ctx.fillStyle = '#1e293b';
             ctx.fillText('TOP', 6, METRICS.topY - 4);
-            ctx.fillStyle = '#0284c7';
+            ctx.fillStyle = '#0369a1';
             ctx.fillText('MID', 6, METRICS.midY - 4);
-            ctx.fillStyle = '#64748b';
+            ctx.fillStyle = '#1e293b';
             ctx.fillText('BASE', 6, METRICS.baseY - 4);
-            ctx.fillStyle = '#94a3b8';
+            ctx.fillStyle = '#475569';
             ctx.fillText('DESC', 6, METRICS.descY - 4);
           }
         } else if (cfg.guideMode === 'grid') {
-          ctx.strokeStyle = 'rgba(2, 132, 199, 0.3)';
-          ctx.lineWidth = 1;
+          ctx.strokeStyle = 'rgba(2, 132, 199, 0.45)';
+          ctx.lineWidth = 1.1;
           ctx.setLineDash([4, 4]);
           for (let g = 65; g < canvas.width; g += 65) {
             ctx.beginPath();
@@ -1253,8 +1383,13 @@ window.StudioConlang = (() => {
         ctx.restore();
       }
 
-      for (const st of strokes) {
-        drawStyledStroke(ctx, st, cfg.fontStyle || 'times', cfg.direction, cfg.autoStandardize !== false, !includeGuides);
+      const useTranslated = showTranslatedAfterDraw && !activeStroke && rawStrokes.length > 0;
+      for (const st of rawStrokes) {
+        if (useTranslated) {
+          drawTranslatedStroke(ctx, st, cfg, !includeGuides);
+        } else {
+          drawRawStroke(ctx, st, !includeGuides);
+        }
       }
     }
 
@@ -1268,8 +1403,11 @@ window.StudioConlang = (() => {
 
     canvas.onpointerdown = (ev) => {
       canvas.setPointerCapture(ev.pointerId);
+      showTranslatedAfterDraw = false;
+      const tBtn = body.querySelector('#gc-toggle-view');
+      if (tBtn) tBtn.textContent = '✏️ Raw Stroke';
       activeStroke = { tool: brushTool, size: brushSize, color: '#0f172a', points: [getCanvasPos(ev)] };
-      strokes.push(activeStroke);
+      rawStrokes.push(activeStroke);
       redrawCanvas(true);
     };
     canvas.onpointermove = (ev) => {
@@ -1277,27 +1415,69 @@ window.StudioConlang = (() => {
       activeStroke.points.push(getCanvasPos(ev));
       redrawCanvas(true);
     };
-    canvas.onpointerup = () => { activeStroke = null; };
-    canvas.onpointercancel = () => { activeStroke = null; };
+    canvas.onpointerup = () => {
+      if (!activeStroke) return;
+      activeStroke = null;
+      showTranslatedAfterDraw = true;
+      const tBtn = body.querySelector('#gc-toggle-view');
+      if (tBtn) tBtn.textContent = '✨ Font Outline';
+      redrawCanvas(true);
+    };
+    canvas.onpointercancel = () => {
+      activeStroke = null;
+      redrawCanvas(true);
+    };
 
     function updateToolButtons() {
       body.querySelector('#gc-tool-pen').className = `btn ${brushTool === 'pen' ? '' : 'ghost'}`;
       body.querySelector('#gc-tool-ers').className = `btn ${brushTool === 'eraser' ? '' : 'ghost'}`;
     }
 
+    body.querySelector('#gc-toggle-view').onclick = () => {
+      showTranslatedAfterDraw = !showTranslatedAfterDraw;
+      body.querySelector('#gc-toggle-view').textContent = showTranslatedAfterDraw
+        ? '✨ Font Outline'
+        : '✏️ Raw Stroke';
+      redrawCanvas(true);
+    };
+
     body.querySelector('#gc-tool-pen').onclick = () => { brushTool = 'pen'; updateToolButtons(); };
     body.querySelector('#gc-tool-ers').onclick = () => { brushTool = 'eraser'; updateToolButtons(); };
     body.querySelector('#gc-size').oninput = (e) => { brushSize = Number(e.target.value); };
     body.querySelector('#gc-guide').onchange = (e) => { cfg.guideMode = e.target.value; StudioStore.commit(); redrawCanvas(true); };
-    body.querySelector('#sc-std-chk').onchange = (e) => {
-      cfg.autoStandardize = e.target.checked;
+
+    body.querySelector('#sc-guide-range').oninput = (e) => {
+      cfg.guideSnapStrength = Number(e.target.value) / 100;
+      StudioStore.commit();
+      redrawCanvas(true);
+    };
+    body.querySelector('#sc-guide-range').onchange = () => {
+      StudioStore.saveNow();
+      rebuildFontNow(true);
+    };
+
+    body.querySelector('#sc-close-chk').onchange = (e) => {
+      cfg.closeCircles = e.target.checked;
       StudioStore.saveNow();
       redrawCanvas(true);
       rebuildFontNow(true);
     };
-    body.querySelector('#gc-undo').onclick = () => { strokes.pop(); redrawCanvas(true); };
+
+    body.querySelector('#sc-conn-chk').onchange = (e) => {
+      cfg.connectable = e.target.checked;
+      StudioStore.saveNow();
+      redrawCanvas(true);
+      rebuildFontNow(true);
+    };
+
+    body.querySelector('#gc-undo').onclick = () => {
+      rawStrokes.pop();
+      redrawCanvas(true);
+    };
+
     body.querySelector('#gc-clear').onclick = () => {
-      strokes = [];
+      rawStrokes = [];
+      showTranslatedAfterDraw = false;
       bgImageObj = null;
       editingGlyphIdx = null;
       body.querySelector('#gc-edit-badge').style.display = 'none';
@@ -1319,12 +1499,18 @@ window.StudioConlang = (() => {
     body.querySelector('#gc-save-glyph').onclick = async () => {
       const translit = body.querySelector('#gl-char').value.trim();
       if (!translit) { body.querySelector('#gl-char').focus(); return; }
-      redrawCanvas(false);
-      const cleanDataUrl = canvas.toDataURL('image/png');
-      redrawCanvas(true);
 
-      const savedStrokes = strokes.length ? JSON.parse(JSON.stringify(strokes)) : [];
-      const glyphRecord = { translit, dataUrl: cleanDataUrl, strokes: savedStrokes };
+      const savedRaw = rawStrokes.length ? JSON.parse(JSON.stringify(rawStrokes)) : [];
+      const cleanDataUrl = savedRaw.length
+        ? renderTranslatedGlyphDataUrl(savedRaw, cfg)
+        : (() => {
+            redrawCanvas(false);
+            const url = canvas.toDataURL('image/png');
+            redrawCanvas(true);
+            return url;
+          })();
+
+      const glyphRecord = { translit, dataUrl: cleanDataUrl, rawStrokes: savedRaw, strokes: savedRaw };
 
       if (editingGlyphIdx !== null && cl.glyphs[editingGlyphIdx]) {
         cl.glyphs[editingGlyphIdx] = glyphRecord;
@@ -1333,6 +1519,7 @@ window.StudioConlang = (() => {
         if (existingIdx >= 0) cl.glyphs[existingIdx] = glyphRecord;
         else cl.glyphs.push(glyphRecord);
       }
+
       StudioStore.saveNow();
       await compileAndLoadConlangFont(cl).catch(() => {});
       renderGlyphScannerTab(body, cl);
@@ -1387,12 +1574,15 @@ window.StudioConlang = (() => {
         badge.textContent = `Editing "${g.translit}"`;
         badge.style.display = 'inline-block';
 
-        if (Array.isArray(g.strokes) && g.strokes.length) {
-          strokes = JSON.parse(JSON.stringify(g.strokes));
+        const src = Array.isArray(g.rawStrokes) && g.rawStrokes.length ? g.rawStrokes : g.strokes;
+        if (Array.isArray(src) && src.length) {
+          rawStrokes = JSON.parse(JSON.stringify(src));
+          showTranslatedAfterDraw = true;
           bgImageObj = null;
           redrawCanvas(true);
         } else {
-          strokes = [];
+          rawStrokes = [];
+          showTranslatedAfterDraw = false;
           const img = new Image();
           img.onload = () => { bgImageObj = img; redrawCanvas(true); };
           img.src = g.dataUrl;
@@ -1411,7 +1601,15 @@ window.StudioConlang = (() => {
 
     redrawCanvas(true);
     applyTypableEditorStyle();
-    if (cl.glyphs.length && (!cachedFont || cachedFont.styleKey !== cfg.fontStyle || cachedFont.direction !== cfg.direction)) {
+    if (
+      cl.glyphs.length &&
+      (!cachedFont ||
+        cachedFont.styleKey !== cfg.fontStyle ||
+        cachedFont.direction !== cfg.direction ||
+        cachedFont.connectable !== Boolean(cfg.connectable) ||
+        cachedFont.guideSnapStrength !== Number(cfg.guideSnapStrength ?? 0.75) ||
+        cachedFont.closeCircles !== (cfg.closeCircles !== false))
+    ) {
       rebuildFontNow(false);
     }
   }

@@ -1,7 +1,35 @@
 // web/app/visual_category_studio.js
 // Visual Category Theory Model Creator (Commutative Diagrams, Functors, Natural Transformations,
-// Pullbacks/Pushouts) with Bidirectional Visual Diagram <-> tikz-cd LaTeX Translation.
+// Pullbacks/Pushouts, and Categorical Type Theory Correspondence) with Bidirectional Visual Diagram <-> tikz-cd LaTeX <-> Python Translation.
 window.VisualCategoryStudio = (() => {
+  function getTT() {
+    if (window.TypeTheoryEngine) return window.TypeTheoryEngine;
+    return {
+      TYPE_TEMPLATES: {
+        pi_dep: { label: 'Dependent Product (Pi)', context: 'x : A', term: 'lam x => f(x)', typeExpr: 'Pi(x : A). B(x)' },
+        sigma_dep: { label: 'Dependent Pair (Sigma)', context: 'A : Type', term: 'pair(a, b)', typeExpr: 'Sigma(x : A). B(x)' },
+        id_path: { label: 'Identity Type (Id_A)', context: 'a : A', term: 'refl(a)', typeExpr: 'Id(A, a, a)' }
+      },
+      toLatex: (s) => `${s.context || 'Γ'} \\vdash ${s.term || 't'} : ${s.typeExpr || 'T'}`,
+      toPython: (s) => `# Type Theory\nSPEC = ${JSON.stringify(s || {})}`,
+      parseFromLatexOrPython: (raw, fb) => {
+        const m = String(raw || '').match(/(.+?)\\vdash\s*(.+?)\s*:\s*(.+)$/);
+        if (m) return { context: m[1].trim(), term: m[2].trim(), typeExpr: m[3].trim() };
+        const cm = String(raw || '').match(/"context"\s*:\s*"([^"]*)"/);
+        const tm = String(raw || '').match(/"term"\s*:\s*"([^"]*)"/);
+        const ym = String(raw || '').match(/"typeExpr"\s*:\s*"([^"]*)"/);
+        if (cm || tm || ym) {
+          return {
+            context: cm ? cm[1] : (fb?.context || 'Γ'),
+            term: tm ? tm[1] : (fb?.term || 't'),
+            typeExpr: ym ? ym[1] : (fb?.typeExpr || 'T')
+          };
+        }
+        return { ...(fb || { context: 'Γ', term: 't', typeExpr: 'T' }) };
+      }
+    };
+  }
+
   function createDefaultDiagram() {
     return {
       rows: 2,
@@ -19,14 +47,19 @@ window.VisualCategoryStudio = (() => {
         { id: 'a2', from: 'o1', to: 'o3', label: 'g', style: 'arrow', swap: true, bend: 0 },
         { id: 'a3', from: 'o2', to: 'o4', label: 'h', style: 'arrow', swap: false, bend: 0 },
         { id: 'a4', from: 'o3', to: 'o4', label: 'k', style: 'arrow', swap: true, bend: 0 }
-      ]
+      ],
+      typeTheory: {
+        context: 'a : A',
+        term: 'h(f(a)) = k(g(a))',
+        typeExpr: 'Id(D, h(f(a)), k(g(a)))'
+      }
     };
   }
 
   const PRESETS = {
-    square: { label: 'Commutative Square', data: createDefaultDiagram() },
+    square: { label: 'Commutative Square (Path Equality Id_D)', data: createDefaultDiagram() },
     pullback: {
-      label: 'Pullback Square',
+      label: 'Pullback Square (Dependent Pair / Fiber Product Σ)',
       data: {
         rows: 2, cols: 2, colSep: 'large', rowSep: 'large',
         objects: [
@@ -41,7 +74,33 @@ window.VisualCategoryStudio = (() => {
           { id: 'a3', from: 'o2', to: 'o4', label: 'f', style: 'arrow', swap: false, bend: 0 },
           { id: 'a4', from: 'o3', to: 'o4', label: 'g', style: 'arrow', swap: true, bend: 0 },
           { id: 'a5', from: 'o1', to: 'o4', label: '\\lrcorner', style: 'phantom', swap: false, bend: 0 }
-        ]
+        ],
+        typeTheory: {
+          context: 'x : X, y : Y',
+          term: 'pair(x, pair(y, p))',
+          typeExpr: 'Sigma(x : X). Sigma(y : Y). Id(Z, f(x), g(y))'
+        }
+      }
+    },
+    ccc_exp: {
+      label: 'Cartesian Closed Adjunction (Currying / Π-Type)',
+      data: {
+        rows: 2, cols: 2, colSep: 'large', rowSep: 'large',
+        objects: [
+          { id: 'o1', row: 0, col: 0, label: 'C \\times A' },
+          { id: 'o2', row: 0, col: 1, label: 'B^A \\times A' },
+          { id: 'o3', row: 1, col: 1, label: 'B' }
+        ],
+        arrows: [
+          { id: 'a1', from: 'o1', to: 'o2', label: '\\lambda(f) \\times \\mathrm{id}_A', style: 'dashed', swap: false, bend: 0 },
+          { id: 'a2', from: 'o2', to: 'o3', label: '\\mathrm{eval}', style: 'arrow', swap: false, bend: 0 },
+          { id: 'a3', from: 'o1', to: 'o3', label: 'f', style: 'arrow', swap: true, bend: 0 }
+        ],
+        typeTheory: {
+          context: 'c : C, a : A',
+          term: 'app(lam a => f(c, a), a)',
+          typeExpr: 'Id(B, app(lam a => f(c, a), a), f(c, a))'
+        }
       }
     },
     nattrans: {
@@ -59,7 +118,12 @@ window.VisualCategoryStudio = (() => {
           { id: 'a2', from: 'o1', to: 'o3', label: 'F(f)', style: 'arrow', swap: true, bend: 0 },
           { id: 'a3', from: 'o2', to: 'o4', label: 'G(f)', style: 'arrow', swap: false, bend: 0 },
           { id: 'a4', from: 'o3', to: 'o4', label: '\\eta_Y', style: 'Rightarrow', swap: true, bend: 0 }
-        ]
+        ],
+        typeTheory: {
+          context: 'X : Type, Y : Type, f : X -> Y',
+          term: 'eta',
+          typeExpr: 'Pi(X : Type). F(X) -> G(X)'
+        }
       }
     },
     triangle: {
@@ -75,12 +139,16 @@ window.VisualCategoryStudio = (() => {
           { id: 'a1', from: 'o1', to: 'o2', label: 'f', style: 'hook', swap: false, bend: 0 },
           { id: 'a2', from: 'o2', to: 'o3', label: 'g', style: 'two heads', swap: false, bend: 0 },
           { id: 'a3', from: 'o1', to: 'o3', label: '\\exists!\\,h', style: 'dashed', swap: true, bend: 0 }
-        ]
+        ],
+        typeTheory: {
+          context: 'f : A -> B, g : B -> C',
+          term: 'lam x => g(f(x))',
+          typeExpr: 'Pi(x : A). C'
+        }
       }
     }
   };
 
-  // ==================== VISUAL MODEL -> TIKZ-CD LATEX ====================
   function computeDirCode(r1, c1, r2, c2) {
     let dir = '';
     const dr = r2 - r1;
@@ -125,8 +193,17 @@ window.VisualCategoryStudio = (() => {
     return `\\begin{tikzcd}${optHeader}\n${body}\n\\end{tikzcd}`;
   }
 
-  // ==================== TIKZ-CD LATEX -> VISUAL MODEL (BIDIRECTIONAL) ====================
-  function parseTikzCdToDiagram(latex) {
+  function diagramToPython(diag) {
+    const tt = getTT();
+    const spec = diag.typeTheory || { context: 'Γ', term: 'f', typeExpr: 'A -> B' };
+    const objById = new Map(diag.objects.map((o) => [o.id, o.label]));
+    const morphisms = (diag.arrows || []).map((a) =>
+      `    {"name": ${JSON.stringify(a.label || 'f')}, "domain": ${JSON.stringify(objById.get(a.from) || 'A')}, "codomain": ${JSON.stringify(objById.get(a.to) || 'B')}, "style": ${JSON.stringify(a.style || 'arrow')}},`
+    );
+    return `${tt.toPython(spec)}\nOBJECTS = ${JSON.stringify(diag.objects.map((o) => o.label))}\nMORPHISMS = [\n${morphisms.join('\n')}\n]\n`;
+  }
+
+  function parseTikzCdToDiagram(latex, existingDiag = null) {
     const text = String(latex || '').trim();
     const m = text.match(/\\begin\{tikzcd\}(?:\[([^\]]*)\])?([\s\S]*?)\\end\{tikzcd\}/);
     const optStr = m ? m[1] || '' : '';
@@ -151,7 +228,6 @@ window.VisualCategoryStudio = (() => {
         const cell = rawCell.trim();
         if (!cell) return;
 
-        // Extract all \arrow[...] or \ar[...]
         const arrowRegex = /\\(?:arrow|ar)\[([^\]]+)\]/g;
         let match;
         const cellArrows = [];
@@ -226,23 +302,30 @@ window.VisualCategoryStudio = (() => {
       colSep,
       rowSep,
       objects,
-      arrows
+      arrows,
+      typeTheory: existingDiag?.typeTheory || { context: 'Γ', term: arrows[0]?.label || 'f', typeExpr: 'A -> B' }
     };
   }
 
-  // ==================== INTERACTIVE SVG RENDERER ====================
   function render(container, initialDiagram, onChange) {
     let diag = initialDiagram || createDefaultDiagram();
+    if (!diag.typeTheory) diag.typeTheory = { context: 'Γ', term: 'f', typeExpr: 'A -> B' };
     let selectedObjId = null;
     let arrowStartObjId = null;
     let mode = 'select'; // 'select' | 'add-arrow'
+    let codeTab = 'tikz'; // 'tikz' | 'tt-latex' | 'python'
 
     const notify = () => {
       if (typeof onChange === 'function') onChange(diag, diagramToTikzCd(diag));
     };
 
     function draw() {
+      const tt = getTT();
       const tikzCode = diagramToTikzCd(diag);
+      const ttLatexCode = tt.toLatex(diag.typeTheory);
+      const pyCode = diagramToPython(diag);
+      const activeCode = codeTab === 'python' ? pyCode : codeTab === 'tt-latex' ? ttLatexCode : tikzCode;
+
       const cellW = 140;
       const cellH = 110;
       const padX = 75;
@@ -253,14 +336,14 @@ window.VisualCategoryStudio = (() => {
       container.innerHTML = `
         <div class="card" style="border-left:4px solid #7c3aed;">
           <div class="row" style="justify-content:space-between;margin-bottom:8px;">
-            <h3 style="margin:0;">∘ Visual Category Theory Model Creator (Bidirectional Diagram ↔ tikz-cd)</h3>
+            <h3 style="margin:0;">∘ Visual Category Theory & Type Theory Creator (Diagram ↔ LaTeX ↔ Python)</h3>
             <div class="row">
               <select id="vc-preset">
-                <option value="">Load Category Preset...</option>
+                <option value="">Load Category / Type Theory Preset...</option>
                 ${Object.entries(PRESETS).map(([k, p]) => `<option value="${k}">${p.label}</option>`).join('')}
               </select>
-              <button type="button" class="btn secondary" id="vc-copy-tikz">Copy tikz-cd</button>
-              <button type="button" class="btn ghost" id="vc-export-tex">Export .tex</button>
+              <button type="button" class="btn secondary" id="vc-copy-tikz">Copy Code</button>
+              <button type="button" class="btn ghost" id="vc-export-tex">Export .tex / .py</button>
             </div>
           </div>
 
@@ -275,24 +358,41 @@ window.VisualCategoryStudio = (() => {
           </div>
 
           <div class="grid-2" style="align-items:start;">
-            <!-- Left: Interactive Commutative Diagram Canvas -->
             <div>
               <div style="overflow:auto;background:#ffffff;border:2px solid var(--card-border);border-radius:6px;padding:6px;">
                 <svg id="vc-svg" width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" style="display:block;margin:auto;user-select:none;"></svg>
               </div>
               <div id="vc-inspector" style="margin-top:10px;"></div>
+
+              <div class="card" style="padding:8px 10px;margin-top:10px;border-left:3px solid #7c3aed;">
+                <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+                  <strong style="font-size:11.5px;">📐 Categorical Type Theory Correspondence (CCC / LCC)</strong>
+                  <select id="vc-tt-tpl" style="font-size:11px;">
+                    <option value="">Type Template...</option>
+                    ${Object.entries(tt.TYPE_TEMPLATES || {}).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="grid-3" style="gap:6px;">
+                  <input id="vc-tt-ctx" class="mono" value="${(diag.typeTheory.context || '').replace(/"/g, '"')}" placeholder="Context (Γ)" />
+                  <input id="vc-tt-term" class="mono" value="${(diag.typeTheory.term || '').replace(/"/g, '"')}" placeholder="Term (t)" />
+                  <input id="vc-tt-type" class="mono" value="${(diag.typeTheory.typeExpr || '').replace(/"/g, '"')}" placeholder="Type (Π/Σ/Id)" />
+                </div>
+              </div>
             </div>
 
-            <!-- Right: Bidirectional tikz-cd LaTeX Editor & Morphism List -->
             <div>
-              <div class="row" style="justify-content:space-between;margin-bottom:4px;">
-                <strong style="font-size:12px;">Bidirectional LaTeX (<code>tikz-cd</code>)</strong>
-                <button type="button" class="btn" id="vc-parse-tikz" style="padding:3px 9px;font-size:11px;">⇄ Sync tikz-cd → Diagram</button>
+              <div class="row" style="justify-content:space-between;margin-bottom:4px;gap:5px;">
+                <div class="row" style="gap:4px;">
+                  <button type="button" class="btn ${codeTab === 'tikz' ? '' : 'ghost'}" id="vc-tab-tikz" style="padding:3px 7px;font-size:11px;">tikz-cd LaTeX</button>
+                  <button type="button" class="btn ${codeTab === 'tt-latex' ? '' : 'ghost'}" id="vc-tab-tttex" style="padding:3px 7px;font-size:11px;">Type LaTeX</button>
+                  <button type="button" class="btn ${codeTab === 'python' ? '' : 'ghost'}" id="vc-tab-py" style="padding:3px 7px;font-size:11px;">Python</button>
+                </div>
+                <button type="button" class="btn" id="vc-parse-tikz" style="padding:3px 9px;font-size:11px;">⇄ Sync Code → Model</button>
               </div>
-              <textarea id="vc-tikz-in" class="mono" rows="8" style="width:100%;margin-bottom:10px;">${tikzCode}</textarea>
+              <textarea id="vc-tikz-in" class="mono" rows="8" style="width:100%;margin-bottom:10px;">${activeCode}</textarea>
 
               <h4 style="margin:0 0 6px 0;">Morphisms & Natural Transformations (${diag.arrows.length})</h4>
-              <div id="vc-arrows-list" style="max-height:240px;overflow:auto;"></div>
+              <div id="vc-arrows-list" style="max-height:220px;overflow:auto;"></div>
             </div>
           </div>
         </div>
@@ -320,7 +420,6 @@ window.VisualCategoryStudio = (() => {
         </defs>
       `;
 
-      // Empty clickable grid slots
       for (let r = 0; r < diag.rows; r++) {
         for (let c = 0; c < diag.cols; c++) {
           const x = padX + c * cellW;
@@ -329,7 +428,6 @@ window.VisualCategoryStudio = (() => {
         }
       }
 
-      // Arrows
       for (const a of diag.arrows) {
         const o1 = objById.get(a.from);
         const o2 = objById.get(a.to);
@@ -378,7 +476,6 @@ window.VisualCategoryStudio = (() => {
         }
       }
 
-      // Objects
       for (const o of diag.objects) {
         const { x, y } = objPos(o);
         const isSel = o.id === selectedObjId || o.id === arrowStartObjId;
@@ -454,7 +551,9 @@ window.VisualCategoryStudio = (() => {
       `;
       host.querySelector('#vc-obj-lbl').oninput = (e) => {
         obj.label = e.target.value;
-        container.querySelector('#vc-tikz-in').value = diagramToTikzCd(diag);
+        const tt = getTT();
+        container.querySelector('#vc-tikz-in').value =
+          codeTab === 'python' ? diagramToPython(diag) : codeTab === 'tt-latex' ? tt.toLatex(diag.typeTheory) : diagramToTikzCd(diag);
         renderSvg(
           Math.max(380, 150 + (diag.cols - 1) * 140),
           Math.max(260, 120 + (diag.rows - 1) * 110),
@@ -508,6 +607,7 @@ window.VisualCategoryStudio = (() => {
     }
 
     function wireEvents() {
+      const tt = getTT();
       container.querySelector('#vc-preset').onchange = (e) => {
         const p = PRESETS[e.target.value];
         if (!p) return;
@@ -522,18 +622,41 @@ window.VisualCategoryStudio = (() => {
       container.querySelector('#vc-rows').onchange = (e) => { diag.rows = Math.max(1, Math.min(6, Number(e.target.value) || 2)); draw(); notify(); };
       container.querySelector('#vc-cols').onchange = (e) => { diag.cols = Math.max(1, Math.min(6, Number(e.target.value) || 2)); draw(); notify(); };
 
+      container.querySelector('#vc-tab-tikz').onclick = () => { codeTab = 'tikz'; draw(); };
+      container.querySelector('#vc-tab-tttex').onclick = () => { codeTab = 'tt-latex'; draw(); };
+      container.querySelector('#vc-tab-py').onclick = () => { codeTab = 'python'; draw(); };
+
+      container.querySelector('#vc-tt-tpl').onchange = (e) => {
+        const tpl = tt.TYPE_TEMPLATES?.[e.target.value];
+        if (!tpl) return;
+        diag.typeTheory = { context: tpl.context, term: tpl.term, typeExpr: tpl.typeExpr };
+        draw();
+        notify();
+      };
+      container.querySelector('#vc-tt-ctx').oninput = (e) => { diag.typeTheory.context = e.target.value; notify(); };
+      container.querySelector('#vc-tt-term').oninput = (e) => { diag.typeTheory.term = e.target.value; notify(); };
+      container.querySelector('#vc-tt-type').oninput = (e) => { diag.typeTheory.typeExpr = e.target.value; notify(); };
+
       container.querySelector('#vc-parse-tikz').onclick = () => {
         const raw = container.querySelector('#vc-tikz-in').value;
-        diag = parseTikzCdToDiagram(raw);
-        selectedObjId = null;
-        arrowStartObjId = null;
+        if (codeTab === 'tikz') {
+          diag = parseTikzCdToDiagram(raw, diag);
+          selectedObjId = null;
+          arrowStartObjId = null;
+        } else {
+          diag.typeTheory = tt.parseFromLatexOrPython(raw, diag.typeTheory);
+        }
         draw();
         notify();
       };
 
-      container.querySelector('#vc-copy-tikz').onclick = () => navigator.clipboard?.writeText(diagramToTikzCd(diag));
+      container.querySelector('#vc-copy-tikz').onclick = () => navigator.clipboard?.writeText(container.querySelector('#vc-tikz-in').value);
       container.querySelector('#vc-export-tex').onclick = () => {
-        const doc = `\\documentclass{article}\n\\usepackage{amsmath,amssymb,tikz-cd}\n\\begin{document}\n\\[\n${diagramToTikzCd(diag)}\n\\]\n\\end{document}\n`;
+        if (codeTab === 'python') {
+          window.typologyDesktop?.exportFile?.({ defaultName: 'category_type_theory.py', content: diagramToPython(diag), isBase64: false });
+          return;
+        }
+        const doc = `\\documentclass{article}\n\\usepackage{amsmath,amssymb,tikz-cd}\n\\begin{document}\n\\[\n${diagramToTikzCd(diag)}\n\\]\n\\[\n${tt.toLatex(diag.typeTheory)}\n\\]\n\\end{document}\n`;
         window.typologyDesktop?.exportFile?.({ defaultName: 'category_diagram.tex', content: doc, isBase64: false });
       };
     }
@@ -543,3 +666,4 @@ window.VisualCategoryStudio = (() => {
 
   return { render, createDefaultDiagram, diagramToTikzCd, parseTikzCdToDiagram };
 })();
+```[cite: 7]

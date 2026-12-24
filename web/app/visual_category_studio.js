@@ -666,4 +666,3 @@ window.VisualCategoryStudio = (() => {
 
   return { render, createDefaultDiagram, diagramToTikzCd, parseTikzCdToDiagram };
 })();
-```[cite: 7]

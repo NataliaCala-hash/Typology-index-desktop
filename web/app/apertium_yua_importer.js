@@ -120,7 +120,7 @@ window.ApertiumYuaImporter = (() => {
     }
     return rules;
   }
-  
+
   function generateGlossExerciseFromParser(parsedModel, index = 0) {
     const model = parsedModel || createDefaultParsedModel();
     const lex = model.lexiconEntries || [];
@@ -187,7 +187,6 @@ window.ApertiumYuaImporter = (() => {
     const glossTokens = rawGloss.split(/\s+/).filter(Boolean);
     const upperGloss = rawGloss.toUpperCase();
 
-    // Check required stems from the example sentence
     for (const reqLemma of ex.requiredLemmas || []) {
       const lx = lexMap.get(String(reqLemma).toLowerCase());
       const expectedTag = lx ? lx.gloss.toUpperCase() : String(reqLemma).toUpperCase();
@@ -206,7 +205,6 @@ window.ApertiumYuaImporter = (() => {
       }
     }
 
-    // Check Yucatec aspect / person / preposition gloss cues when present in sentence
     if (/\bkin\b/i.test(ex.sentence) && !/INCP|IPFV|1SG/i.test(upperGloss)) {
       corrections.push('For "kin" in Yucatec Maya, gloss both incompletive aspect (INCP) and 1SG Set A (1SG.A / 1SG).');
     }
@@ -214,7 +212,6 @@ window.ApertiumYuaImporter = (() => {
       corrections.push('For "ti’", include a preposition/locative/oblique gloss such as PREP or LOC.');
     }
 
-    // Check token count alignment against sentence words
     const sentWords = String(ex.sentence || '')
       .replace(/[.,!?¿¡]/g, '')
       .trim()
@@ -239,6 +236,153 @@ window.ApertiumYuaImporter = (() => {
       suggestedMorphemes: ex.expectedMorphemes,
       matchedMorphemes,
       corrections
+    };
+  }
+
+  function glossYucatecText(inputText, parsedModel) {
+    const model = parsedModel || createDefaultParsedModel();
+    const raw = String(inputText || '').trim();
+    if (!raw) {
+      return {
+        ok: false,
+        input: '',
+        morphemeLine: '',
+        glossLine: '',
+        syntaxSummary: 'No Yucatec text provided.',
+        tokens: []
+      };
+    }
+
+    const spellMap = new Map(
+      (model.spellrelaxPairs || []).map((p) => [String(p.variant || '').toLowerCase(), p.canonical])
+    );
+    const lexByForm = new Map();
+    for (const entry of model.lexiconEntries || []) {
+      if (entry.lemma) lexByForm.set(String(entry.lemma).toLowerCase(), entry);
+      if (entry.surface) lexByForm.set(String(entry.surface).toLowerCase(), entry);
+    }
+    const udMap = new Map(
+      (model.udMappings || []).map((m) => [String(m.apertiumTag || '').toUpperCase(), m.udFeature])
+    );
+
+    const cliticTable = [
+      { prefix: 'kin', seg: 'k-in', gloss: 'INCP-1SG.A', pos: 'CLITIC/V', syntax: 'Aspect+Ergative/A-subject proclitic' },
+      { prefix: 'ka', seg: 'k-a', gloss: 'INCP-2SG.A', pos: 'CLITIC/V', syntax: 'Aspect+Ergative/A-subject proclitic' },
+      { prefix: 'ku', seg: 'k-u', gloss: 'INCP-3.A', pos: 'CLITIC/V', syntax: 'Aspect+Ergative/A-subject proclitic' },
+      { prefix: 'in', seg: 'in', gloss: '1SG.A/POSS', pos: 'PRON.A', syntax: '1SG Set A (possessor or incompletive A)' },
+      { prefix: 'a', seg: 'a', gloss: '2SG.A/POSS', pos: 'PRON.A', syntax: '2SG Set A (possessor or incompletive A)' },
+      { prefix: 'u', seg: 'u', gloss: '3.A/POSS', pos: 'PRON.A', syntax: '3rd-person Set A (possessor or incompletive A)' }
+    ];
+
+    const rawTokens = raw.match(/[\p{L}\p{M}’'ʼ-]+|[.,!?;:¿¡]/gu) || [];
+    const analyzedTokens = [];
+    const morphSegments = [];
+    const glossSegments = [];
+
+    for (const tok of rawTokens) {
+      if (/^[.,!?;:¿¡]+$/.test(tok)) {
+        morphSegments.push(tok);
+        glossSegments.push(tok);
+        analyzedTokens.push({
+          surface: tok,
+          normalized: tok,
+          morphemes: tok,
+          pos: 'PUNCT',
+          ud: 'PUNCT',
+          gloss: tok,
+          syntaxNote: 'Clause / sentence boundary punctuation'
+        });
+        continue;
+      }
+
+      const low = tok.toLowerCase();
+      const normalized = spellMap.get(low) || tok;
+      const normLow = normalized.toLowerCase();
+
+      if (lexByForm.has(normLow)) {
+        const lx = lexByForm.get(normLow);
+        const tagStr = (lx.tags || []).join('+');
+        const gLabel = String(lx.gloss || lx.pos || 'STEM').toUpperCase().replace(/\s+/g, '.');
+        const udVal = udMap.get(String(lx.pos || '').toUpperCase()) || lx.pos || 'LEX';
+        morphSegments.push(normalized);
+        glossSegments.push(gLabel);
+        analyzedTokens.push({
+          surface: tok,
+          normalized,
+          morphemes: normalized,
+          pos: lx.pos || 'LEX',
+          ud: udVal,
+          gloss: gLabel,
+          syntaxNote: `Matched .lexc entry "${lx.lemma}" (${tagStr || lx.pos})`
+        });
+        continue;
+      }
+
+      let cliticMatch = null;
+      for (const cl of cliticTable) {
+        if (normLow.startsWith(cl.prefix) && normLow.length > cl.prefix.length) {
+          const rest = normalized.slice(cl.prefix.length);
+          const restLow = rest.toLowerCase();
+          const stemEntry = lexByForm.get(restLow);
+          cliticMatch = { clitic: cl, rest, stemEntry };
+          break;
+        }
+      }
+
+      if (cliticMatch) {
+        const { clitic, rest, stemEntry } = cliticMatch;
+        const stemGloss = stemEntry
+          ? String(stemEntry.gloss || stemEntry.pos || 'STEM').toUpperCase().replace(/\s+/g, '.')
+          : rest.toUpperCase();
+        const posLabel = stemEntry?.pos ? `${clitic.pos}->${stemEntry.pos}` : clitic.pos;
+        const udLabel = stemEntry && udMap.get(stemEntry.pos) ? udMap.get(stemEntry.pos) : 'VERB/CLITIC';
+        const segJoined = `${clitic.seg}-${rest}`;
+        const glossJoined = `${clitic.gloss}-${stemGloss}`;
+        morphSegments.push(segJoined);
+        glossSegments.push(glossJoined);
+        analyzedTokens.push({
+          surface: tok,
+          normalized,
+          morphemes: segJoined,
+          pos: posLabel,
+          ud: udLabel,
+          gloss: glossJoined,
+          syntaxNote: `${clitic.syntax}${stemEntry ? `; head stem "${stemEntry.lemma}" (${stemEntry.gloss})` : `; stem "${rest}"`}`
+        });
+        continue;
+      }
+
+      let suffixTag = 'STEM';
+      let morphForm = normalized;
+      if (/(ik|ah|nah|bil|t’a’an)$/i.test(normLow) && normLow.length > 3) {
+        const mSuf = normLow.match(/(ik|ah|nah|bil|t’a’an)$/i)[1];
+        const stemPart = normalized.slice(0, normalized.length - mSuf.length);
+        morphForm = `${stemPart}-${mSuf}`;
+        suffixTag = `V.${mSuf.toUpperCase()}`;
+      }
+      morphSegments.push(morphForm);
+      glossSegments.push(suffixTag);
+      analyzedTokens.push({
+        surface: tok,
+        normalized,
+        morphemes: morphForm,
+        pos: 'YUA',
+        ud: 'WORD',
+        gloss: suffixTag,
+        syntaxNote: normalized !== tok ? `Normalized via .spellrelax ("${tok}" -> "${normalized}")` : 'Analyzed by Yucatec morphological heuristic'
+      });
+    }
+
+    const rlxNames = (model.rlxConstraints || []).map((r) => r.name).join(' | ');
+    const syntaxSummary = `Tokens: ${analyzedTokens.filter((t) => t.pos !== 'PUNCT').length} | CG/RLX constraints active: ${rlxNames || 'Standard Yucatec clause structure'}`;
+
+    return {
+      ok: true,
+      input: raw,
+      morphemeLine: morphSegments.join(' '),
+      glossLine: glossSegments.join(' '),
+      syntaxSummary,
+      tokens: analyzedTokens
     };
   }
 
@@ -480,6 +624,9 @@ window.ApertiumYuaImporter = (() => {
     importFromGitHubRaw,
     importFromFileList,
     generateQuestionFromParser,
-    analyzeAndCorrectResponse
+    analyzeAndCorrectResponse,
+    generateGlossExerciseFromParser,
+    checkAndCorrectGloss,
+    glossYucatecText
   };
 })();

@@ -1,9 +1,10 @@
 // web/app/visual_math_studio.js
 // Visual Math Function, Statistical/Probability/ML Formula Creator, ML Graph Model Builder,
-// AND Mathematical Type Theory Studio with Bidirectional Visual <-> LaTeX <-> Python/R Sync.
+// Mathematical Type Theory Studio, AND Probability Decision Tree & Fuzzy Logic Reasoner
+// with Bidirectional Visual <-> LaTeX <-> Python/R Sync.
 window.VisualMathStudio = (() => {
   let katexPromise = null;
-  let activeSubMode = 'formula'; // 'formula' | 'mlgraph' | 'typetheory'
+  let activeSubMode = 'formula'; // 'formula' | 'mlgraph' | 'typetheory' | 'fuzzytree'
 
   function getTT() {
     if (window.TypeTheoryEngine) return window.TypeTheoryEngine;
@@ -134,6 +135,7 @@ window.VisualMathStudio = (() => {
         { id: 'b1', type: 'raw', value: '\\beta_0 + \\beta_1 x + \\epsilon' }
       ],
       mlGraph: createDefaultMlGraph(),
+      fuzzyDecisionTree: window.VisualFuzzyDecisionStudio?.createDefaultTree?.() || null,
       typeTheory: {
         context: 'x : A',
         term: 'lam x => f(x)',
@@ -791,6 +793,7 @@ window.VisualMathStudio = (() => {
               <button type="button" class="btn ${activeSubMode === 'formula' ? '' : 'ghost'}" id="vm-mode-formula">∑ Statistical / ML Formulas & Code</button>
               <button type="button" class="btn ${activeSubMode === 'mlgraph' ? '' : 'ghost'}" id="vm-mode-mlgraph">🕸️ ML Graph Model Creator</button>
               <button type="button" class="btn ${activeSubMode === 'typetheory' ? '' : 'ghost'}" id="vm-mode-tt">📐 Type Theory (Python ↔ LaTeX)</button>
+              <button type="button" class="btn ${activeSubMode === 'fuzzytree' ? '' : 'ghost'}" id="vm-mode-fuzzytree">🌳 Fuzzy Decision Tree</button>
             </div>
             <div class="row">
               <select id="vm-tpl">
@@ -808,6 +811,7 @@ window.VisualMathStudio = (() => {
       container.querySelector('#vm-mode-formula').onclick = () => { activeSubMode = 'formula'; draw(); };
       container.querySelector('#vm-mode-mlgraph').onclick = () => { activeSubMode = 'mlgraph'; draw(); };
       container.querySelector('#vm-mode-tt').onclick = () => { activeSubMode = 'typetheory'; draw(); };
+      container.querySelector('#vm-mode-fuzzytree').onclick = () => { activeSubMode = 'fuzzytree'; draw(); };
 
       container.querySelector('#vm-tpl').onchange = (e) => {
         const key = e.target.value;
@@ -838,7 +842,22 @@ window.VisualMathStudio = (() => {
       const subbody = container.querySelector('#vm-subbody');
       if (activeSubMode === 'mlgraph') renderMlGraphBuilder(subbody);
       else if (activeSubMode === 'typetheory') renderTypeTheoryBuilder(subbody);
+      else if (activeSubMode === 'fuzzytree') renderFuzzyDecisionTreeBuilder(subbody);
       else renderFormulaAndCodeBuilder(subbody);
+    }
+
+    function renderFuzzyDecisionTreeBuilder(host) {
+      if (!window.VisualFuzzyDecisionStudio?.render) {
+        host.innerHTML = `<div class="card"><p style="color:var(--muted);">VisualFuzzyDecisionStudio is not loaded.</p></div>`;
+        return;
+      }
+      if (!model.fuzzyDecisionTree && window.VisualFuzzyDecisionStudio.createDefaultTree) {
+        model.fuzzyDecisionTree = window.VisualFuzzyDecisionStudio.createDefaultTree();
+      }
+      window.VisualFuzzyDecisionStudio.render(host, model.fuzzyDecisionTree, (nextTree) => {
+        model.fuzzyDecisionTree = nextTree;
+        notify();
+      });
     }
 
     function renderTypeTheoryBuilder(host) {

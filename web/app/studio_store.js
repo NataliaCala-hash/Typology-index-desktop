@@ -1,102 +1,147 @@
 // web/app/studio_store.js
+// Central Persistent Store for Linguistic & Ontology OS:
+// Manages conlangs, customTerms (Terms & Atlas catalog), items (submitted pages/artifacts),
+// ontologies, library/papers, shortcuts, and debounced/immediate disk + localStorage sync.
+
 window.StudioStore = (() => {
-  const DEFAULT_SHORTCUTS = [
-    { id: 'sc-palette', action: 'Open LaTeX Command Key', keys: 'Ctrl+Shift+L' },
-    { id: 'sc-tree', action: 'Insert Syntax Tree (\\Tree)', keys: 'Alt+T' },
-    { id: 'sc-rrg', action: 'Insert RRG Layered Clause Structure', keys: 'Alt+R' },
-    { id: 'sc-avm', action: 'Insert HPSG Attribute-Value Matrix', keys: 'Alt+A' },
-    { id: 'sc-gloss', action: 'Insert Interlinear Gloss (expex)', keys: 'Alt+G' },
-    { id: 'sc-graph', action: 'Insert TikZ Graph / Network', keys: 'Alt+N' },
-    { id: 'sc-bar', action: 'Insert pgfplots Bar Graph', keys: 'Alt+B' }
-  ];
+  const STORAGE_KEY = 'linguistic_ontology_os_store_v2_4';
+  let saveTimer = null;
 
-  const DEFAULT_SYMBOL_SETS = [
-    { set: 'IPA', trigger: 'sh', symbol: 'ʃ', latex: '\\textipa{S}' },
-    { set: 'IPA', trigger: 'zh', symbol: 'ʒ', latex: '\\textipa{Z}' },
-    { set: 'IPA', trigger: 'ng', symbol: 'ŋ', latex: '\\textipa{N}' },
-    { set: 'IPA', trigger: '?', symbol: 'ʔ', latex: '\\textipa{P}' },
-    { set: 'IPA', trigger: 'schwa', symbol: 'ə', latex: '\\textipa{@}' },
-    { set: 'Ontology', trigger: 'sub=', symbol: '⊑', latex: '\\sqsubseteq' },
-    { set: 'Ontology', trigger: 'equiv=', symbol: '≡', latex: '\\equiv' }
-  ];
-
-  let state = {
-    papers: [],        // { id, title, authors, year, field, theory, family, region, methodology, features[], pdfPath, highlights: [{ id, page, quote, note, color }] }
-    projects: [],      // { id, title, notebookBlocks[], bibPaperIds[], documents[], spreadsheets[], presentations[] }
-    conlangs: [],      // { id, name, family, parentId, sketch{}, lexicon[], writing{}, morphology{}, syntax{} }
-    courses: [],       // { id, code, title, description, weekCount, weeks[] }
-    ontologies: [],    // { id, name, baseOntologies[], ttlBody }
-    customFonts: [],   // { name, glyphs: [{ codepoint, trigger, svgPath, previewDataUrl }] }
-    shortcuts: DEFAULT_SHORTCUTS,
-    symbolSets: DEFAULT_SYMBOL_SETS
-  };
-
-  let timer = null;
-  const listeners = new Set();
-
-  function notify() {
-    document.getElementById('badge-library').textContent = state.papers.length;
-    document.getElementById('badge-projects').textContent = state.projects.length;
-    document.getElementById('badge-conlangs').textContent = state.conlangs.length;
-    document.getElementById('badge-courses').textContent = state.courses.length;
-    listeners.forEach((fn) => fn(state));
+  function createDefaultState() {
+    return {
+      version: '2.4',
+      updatedAt: new Date().toISOString(),
+      conlangs: [],
+      customTerms: [],
+      items: [],
+      ontologies: [],
+      library: [],
+      projects: [],
+      shortcuts: [
+        { id: 'sc-tree', label: 'Insert Forest Tree', keys: 'Alt+T' },
+        { id: 'sc-rrg', label: 'Insert RRG Clause', keys: 'Alt+R' },
+        { id: 'sc-avm', label: 'Insert HPSG AVM', keys: 'Alt+A' },
+        { id: 'sc-gloss', label: 'Insert Interlinear Gloss', keys: 'Alt+G' },
+        { id: 'sc-graph', label: 'Insert TikZ Graph', keys: 'Alt+N' },
+        { id: 'sc-bar', label: 'Insert Bar Graph', keys: 'Alt+B' }
+      ]
+    };
   }
 
- async function init() {
-    if (window.typologyDesktop?.loadLibrary) {
-      try {
-        const loaded = await Promise.race([
-          window.typologyDesktop.loadLibrary(),
-          new Promise((_, rej) => setTimeout(() => rej(new Error('IPC timeout')), 1500))
-        ]);
-        state = {
-          ...state,
-          ...loaded,
-          shortcuts: loaded.shortcuts?.length ? loaded.shortcuts : DEFAULT_SHORTCUTS,
-          symbolSets: loaded.symbolSets?.length ? loaded.symbolSets : DEFAULT_SYMBOL_SETS
-        };
-      } catch (e) {
-        console.warn('Falling back to local cache:', e.message);
-      }
+  function normalizeState(raw) {
+    const base = createDefaultState();
+    const st = raw && typeof raw === 'object' ? { ...base, ...raw } : base;
 
-      window.typologyDesktop.onPaperIngested?.((paper) => {
-        if (!state.papers.some((p) => p.id === paper.id)) {
-          state.papers.unshift({
-            field: 'Syntax',
-            theory: 'General / Descriptive',
-            methodology: 'Corpus / Textual',
-            features: [],
-            highlights: [],
-            ...paper
-          });
-          saveNow();
-          notify();
-        }
-      });
-    } else {
-      const raw = localStorage.getItem('typology_studio_v3');
-      if (raw) state = { ...state, ...JSON.parse(raw) };
+    if (!Array.isArray(st.conlangs)) st.conlangs = [];
+    if (!Array.isArray(st.customTerms)) st.customTerms = [];
+    if (!Array.isArray(st.items)) st.items = [];
+    if (!Array.isArray(st.ontologies)) st.ontologies = [];
+    if (!Array.isArray(st.library)) st.library = [];
+    if (!Array.isArray(st.projects)) st.projects = [];
+    if (!Array.isArray(st.shortcuts) || !st.shortcuts.length) st.shortcuts = base.shortcuts;
+
+    // Ensure every conlang preserves its languagePage, phonologyLab, documents & spreadsheets
+    for (const cl of st.conlangs) {
+      if (!cl || typeof cl !== 'object') continue;
+      if (!Array.isArray(cl.documents)) cl.documents = [];
+      if (!Array.isArray(cl.spreadsheets)) cl.spreadsheets = [];
+      if (!Array.isArray(cl.lexicon)) cl.lexicon = [];
+      if (!Array.isArray(cl.glyphs)) cl.glyphs = [];
+      if (!cl.languagePage || typeof cl.languagePage !== 'object') {
+        cl.languagePage = {
+          title: `${cl.name || 'Conlang'} — Language Page`,
+          summary: cl.morphosyntaxSummary || cl.phonologySummary || '',
+          body: '',
+          appliedDocIds: [],
+          appliedSpreadsheetIds: [],
+          referencedSourceIds: [],
+          catalogItemId: '',
+          submittedAt: ''
+        };
+      }
+      if (!Array.isArray(cl.languagePage.appliedDocIds)) cl.languagePage.appliedDocIds = [];
+      if (!Array.isArray(cl.languagePage.appliedSpreadsheetIds)) cl.languagePage.appliedSpreadsheetIds = [];
+      if (!Array.isArray(cl.languagePage.referencedSourceIds)) cl.languagePage.referencedSourceIds = [];
     }
-    notify();
+
+    return st;
+  }
+
+  let state = (() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) return normalizeState(JSON.parse(saved));
+    } catch {}
+    return createDefaultState();
+  })();
+
+  function get() {
     return state;
   }
 
-  async function saveNow() {
-    const el = document.getElementById('save-status');
-    if (el) el.textContent = 'Disk Sync: Saving...';
-    if (window.typologyDesktop?.saveLibrary) {
-      await window.typologyDesktop.saveLibrary(state);
-    } else {
-      localStorage.setItem('typology_studio_v3', JSON.stringify(state));
+  function replace(nextState) {
+    state = normalizeState(nextState);
+    saveNow();
+    return state;
+  }
+
+  function updateStatusBadge(tsLabel) {
+    const el = document.getElementById('disk-sync-status');
+    if (el) el.textContent = `Disk Sync: Saved (${tsLabel})`;
+  }
+
+  function saveNow() {
+    state.updatedAt = new Date().toISOString();
+    const serialized = JSON.stringify(state);
+    try {
+      localStorage.setItem(STORAGE_KEY, serialized);
+    } catch {}
+
+    if (window.typologyDesktop?.saveState) {
+      try {
+        window.typologyDesktop.saveState(serialized);
+      } catch {}
     }
-    if (el) el.textContent = `Disk Sync: Saved (${new Date().toLocaleTimeString()})`;
+
+    const nowStr = new Date().toLocaleTimeString();
+    updateStatusBadge(nowStr);
+    window.dispatchEvent(new CustomEvent('studiostore:saved', { detail: { updatedAt: state.updatedAt } }));
   }
 
-  function commit() {
-    clearTimeout(timer);
-    timer = setTimeout(saveNow, 250);
-    notify();
+  function commit(delayMs = 450) {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      saveNow();
+    }, delayMs);
   }
 
-  return { init, get: () => state, commit, saveNow, subscribe: (fn) => (listeners.add(fn), () => listeners.delete(fn)) };
+  function getSubmittedConlangPages() {
+    const fromTerms = (state.customTerms || []).filter((t) => t && t.isConlangPage);
+    const fromItems = (state.items || []).filter((it) => it && it.type === 'conlang-page');
+    return {
+      catalogEntries: fromTerms,
+      items: fromItems
+    };
+  }
+
+  function upsertItem(itemRecord) {
+    if (!itemRecord || !itemRecord.id) return null;
+    if (!Array.isArray(state.items)) state.items = [];
+    const idx = state.items.findIndex((x) => x.id === itemRecord.id);
+    const stamped = { ...itemRecord, updatedAt: new Date().toISOString() };
+    if (idx >= 0) state.items[idx] = { ...state.items[idx], ...stamped };
+    else state.items.unshift(stamped);
+    saveNow();
+    return stamped;
+  }
+
+  return {
+    get,
+    replace,
+    saveNow,
+    commit,
+    getSubmittedConlangPages,
+    upsertItem
+  };
 })();

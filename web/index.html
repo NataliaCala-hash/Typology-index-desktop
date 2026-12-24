@@ -472,8 +472,8 @@
     </h1>
 
     <div class="aero-clipart-strip">
-      <span>🌐 Linguistic &amp; Ontology OS</span>
-      <span>💿 v2.3</span>
+      <span>🌐 Linguistic & Ontology OS</span>
+      <span>💿 v2.6</span>
     </div>
 
     <button class="nav-btn active" data-ws="library">
@@ -499,14 +499,14 @@
       <span class="nav-label-wrap"><span class="clip-ico">🧠</span> 6. Ontology Reasoner</span>
     </button>
     <button class="nav-btn" data-ws="terms">
-      <span class="nav-label-wrap"><span class="clip-ico">🌍</span> 7. Terms &amp; Atlas</span>
+      <span class="nav-label-wrap"><span class="clip-ico">🌍</span> 7. Terms & Atlas</span>
     </button>
     <button class="nav-btn" data-ws="worldbuilding">
       <span class="nav-label-wrap"><span class="clip-ico">🗺️</span> 8. Worldbuilding</span>
       <span class="nav-badge" id="badge-worlds">0</span>
     </button>
     <button class="nav-btn" data-ws="mathcat">
-      <span class="nav-label-wrap"><span class="clip-ico">∑</span> 9. Math &amp; Category</span>
+      <span class="nav-label-wrap"><span class="clip-ico">∑</span> 9. Math & Category</span>
     </button>
     <button class="nav-btn" data-ws="langstudy">
       <span class="nav-label-wrap"><span class="clip-ico">📘</span> 10. Language Study</span>
@@ -529,14 +529,14 @@
 
   <div id="main-shell">
     <header id="topbar">
-      <strong id="topbar-title">📚 1. Library — Interdisciplinary Papers &amp; Dual-Domain Annotations</strong>
+      <strong id="topbar-title">📚 1. Library — Interdisciplinary Papers & Dual-Domain Annotations</strong>
       <div class="topbar-actions">
         <button class="btn ghost" id="btn-latex-key">🔑 Extended Key (Ctrl+Shift+L)</button>
-        <button class="btn secondary" id="btn-settings">&#9881; Settings &amp; Shortcuts</button>
+        <button class="btn secondary" id="btn-settings">⚙ Settings & Shortcuts</button>
         <div class="xp-window-glyphs" aria-hidden="true">
           <span class="xp-cap">_</span>
-          <span class="xp-cap">&#9633;</span>
-          <span class="xp-cap close">&times;</span>
+          <span class="xp-cap">□</span>
+          <span class="xp-cap close">×</span>
         </div>
       </div>
     </header>
@@ -557,7 +557,51 @@
   <script src="app/code_runner.js"></script>
   <script src="app/pdf_reader.js"></script>
 
-  <!-- Research & Office Studios -->
+  <!-- Modular Knowledge Catalogs & Symbolic Logic Axioms -->
+  <script src="app/catalog_languages.js"></script>
+  <script src="app/catalog_ontologies.js"></script>
+  <script src="app/catalog_features.js"></script>
+  <script src="app/catalog_semiotics.js"></script>
+  <script src="app/knowledge_catalog.js"></script>
+  <script src="app/ontology_logic_axioms.js"></script>
+
+  <!-- Core mOWL Ontological Corpus Parser Pipeline -->
+  <script src="app/mowl_graph_projector.js"></script>
+  <script src="app/mowl_random_walker.js"></script>
+  <script src="app/mowl_embedding_trainer.js"></script>
+  <script src="app/mowl_corpus_store.js"></script>
+  <script src="app/mowl_semantic_parser.js"></script>
+  <script src="app/mowl_annotator_ui.js"></script>
+  <script src="app/mowl_trainer_ui.js"></script>
+  <script src="app/mowl_workspace_bridges.js"></script>
+
+  <!-- FontForge + Calligraphr Modular Vector Font Pipeline -->
+  <script src="app/font_forge_geometry.js"></script>
+  <script src="app/font_forge_metrics_kern.js"></script>
+  <script src="app/font_calligraphr_sheet.js"></script>
+  <script src="app/font_forge_glyph_editor.js"></script>
+  <script src="app/font_forge_compiler.js"></script>
+  <script src="app/conlang_font_studio.js"></script>
+
+  <!-- Multi-Level Conlang Parser (5-File FST + Phonology + Morph/Lexicon + Pragmatics/Grammar + UI) -->
+  <script src="app/conlang_parser_core.js"></script>
+  <script src="app/conlang_phonology_fst.js"></script>
+  <script src="app/conlang_morph_lexicon_fst.js"></script>
+  <script src="app/conlang_pragmatics_grammar_fst.js"></script>
+  <script src="app/conlang_parser_ui.js"></script>
+
+  <!-- Shared Language Studio Core, Evolution, Lexicon & AI Agent / Bridge Layer -->
+  <script src="app/shared_language_studio_core.js"></script>
+  <script src="app/conlang_evolution_studio.js"></script>
+  <script src="app/conlang_lexicon_ui.js"></script>
+  <script src="app/ai_agent_bridge.js"></script>
+  <script src="app/ai_agent_ui.js"></script>
+  <script src="app/conlang_ai_bridge.js"></script>
+  <script src="app/conlang_ai_studio_ui.js"></script>
+  <script src="app/language_workspace_ai_bridge.js"></script>
+  <script src="app/language_workspace_practice_ui.js"></script>
+
+  <!-- Research, Office, Conlang & Ontology Studios -->
   <script src="app/studio_scholar.js"></script>
   <script src="app/studio_office.js"></script>
   <script src="app/studio_project.js"></script>
@@ -565,13 +609,6 @@
   <script src="app/studio_courses.js"></script>
   <script src="app/studio_onto.js"></script>
   <script src="app/visual_ontology_studio.js"></script>
-
-  <!-- Modular Knowledge Catalogs -->
-  <script src="app/catalog_languages.js"></script>
-  <script src="app/catalog_ontologies.js"></script>
-  <script src="app/catalog_features.js"></script>
-  <script src="app/catalog_semiotics.js"></script>
-  <script src="app/knowledge_catalog.js"></script>
 
   <!-- Corpus Repositories, apertium-yua Importer & Language Study Workspace -->
   <script src="app/corpus_catalog_core.js"></script>
@@ -586,8 +623,10 @@
   <script src="app/studio_worldbuilding.js"></script>
   <script src="app/visual_math_studio.js"></script>
   <script src="app/visual_category_studio.js"></script>
+  <script src="app/visual_fuzzy_decision_studio.js"></script>
 
   <!-- Main Application Shell -->
   <script src="app/studio_app.js"></script>
 </body>
 </html>
+```[cite: 36]

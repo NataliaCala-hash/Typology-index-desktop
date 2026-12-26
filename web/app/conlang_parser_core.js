@@ -3,7 +3,9 @@
 // Provides isolated per-language/conlang state, grammarConfig sync (wordOrder,
 // syllableTemplate, phonotacticsRules), underspecified contextual bidirectional
 // chart/lattice primitives, phonetic/prosodic boundary marking, regular Word2Vec +
-// mOWL ontology vector influence, and public parser API.
+// mOWL ontology vector influence, optional word/phone alignment span propagation,
+// FLEx semantic-domain tag attachment, VisualSyntaxSchema projections, and
+// HpsgConstraintCompiler guardrail validation.
 
 window.ConlangParserCore = (() => {
   const PUNCT_RE = /^[.,!?;:¿¡"“”'‘’()[\]{}…—–-]+$/;
@@ -33,46 +35,86 @@ window.ConlangParserCore = (() => {
     return s;
   }
 
-  function createEmptyAvm(typeName = 'sign', rows = []) {
+  function createEmptyAvm(typeName = 'sign', rows = [], tag = '') {
     return {
       type: typeName || 'sign',
-      tag: '',
+      tag: String(tag || ''),
       rows: (rows || []).map((r) => ({
         attr: String(r.attr || '').toUpperCase(),
         valType: r.valType || 'atom',
         value: r.value ?? '',
-        tag: r.tag || '',
-        subAvm: r.subAvm ? createEmptyAvm(r.subAvm.type, r.subAvm.rows) : null
+        tag: String(r.tag || ''),
+        subAvm: r.subAvm ? createEmptyAvm(r.subAvm.type, r.subAvm.rows, r.subAvm.tag) : null
       }))
     };
   }
 
   function cloneAvm(avm) {
     if (!avm) return createEmptyAvm('sign', []);
-    return createEmptyAvm(avm.type, avm.rows);
+    return createEmptyAvm(avm.type, avm.rows, avm.tag);
   }
 
+  function extractInlineCoIndexTags(valStr) {
+    const tags = [];
+    const re = /\[([A-Za-z0-9_]+)\]/g;
+    let m;
+    while ((m = re.exec(String(valStr || ''))) !== null) {
+      tags.push(m[1]);
+    }
+    return tags;
+  }
+
+  /**
+   * Flattens an HPSG AVM into normalized path -> { value, tag, coIndexTags, valType }.
+   * Preserves re-entrancy co-index tags ([1], [2], [A]) and keeps
+   * NONLOCAL|SLASH, INFO-STR|*, and PHON|* paths intact.
+   */
   function flattenAvmPaths(avm, prefix = '', out = {}) {
     if (!avm) return out;
     if (avm.tag) {
+      const cleanAvmTag = String(avm.tag).replace(/^\[|\]$/g, '').trim();
       out[prefix ? `${prefix}.__TAG__` : '__TAG__'] = {
         value: avm.type || '',
-        tag: String(avm.tag).replace(/^\[|\]$/g, ''),
+        tag: cleanAvmTag,
+        coIndexTags: cleanAvmTag ? [cleanAvmTag] : [],
         valType: 'type-tag'
       };
     }
+
     for (const r of avm.rows || []) {
-      const cleanAttr = String(r.attr || '')
-        .trim()
-        .toUpperCase()
-        .replace(/^(SYNSEM\||LOC\||LOCAL\||CAT\|)/, '');
+      const rawAttr = String(r.attr || '').trim().toUpperCase();
+      if (!rawAttr) continue;
+
+      // Preserve NONLOCAL|SLASH, INFO-STR|*, and PHON|* namespaces verbatim;
+      // only strip redundant SYNSEM|LOC|CAT wrappers on local syntactic features.
+      const keepNamespace = /^(NONLOCAL|INFO-STR|PHON)(\||$)/.test(rawAttr);
+      const cleanAttr = keepNamespace
+        ? rawAttr
+        : rawAttr.replace(/^(SYNSEM\||LOC\||LOCAL\||CAT\|)+/, '');
+
       const path = prefix ? `${prefix}|${cleanAttr}` : cleanAttr;
-      const cleanTag = r.tag ? String(r.tag).replace(/^\[|\]$/g, '') : '';
+      const cleanTag = String(r.tag || '').replace(/^\[|\]$/g, '').trim();
+
       if (r.valType === 'avm' && r.subAvm) {
         flattenAvmPaths(r.subAvm, path, out);
-        if (cleanTag) out[`${path}.__TAG__`] = { value: r.subAvm.type || '', tag: cleanTag, valType: 'avm-tag' };
+        if (cleanTag) {
+          out[`${path}.__TAG__`] = {
+            value: r.subAvm.type || '',
+            tag: cleanTag,
+            coIndexTags: [cleanTag],
+            valType: 'avm-tag'
+          };
+        }
       } else {
-        out[path] = { value: String(r.value ?? '').trim(), tag: cleanTag, valType: r.valType || 'atom' };
+        const valStr = String(r.value ?? '').trim();
+        const inlineTags = extractInlineCoIndexTags(valStr);
+        const coIndexTags = [...new Set([cleanTag, ...inlineTags].filter(Boolean))];
+        out[path] = {
+          value: valStr,
+          tag: cleanTag || inlineTags[0] || '',
+          coIndexTags,
+          valType: r.valType || 'atom'
+        };
       }
     }
     return out;
@@ -104,6 +146,10 @@ window.ConlangParserCore = (() => {
       features: [],
       cgConstraints: [],
       hpsgAvmConstraints: [],
+      phonotacticsConstraints: [],
+      infoStructConstraints: [],
+      fusionalTemplates: [],
+      syntaxDocuments: [],
       rrgPatterns: [],
       glossConstraints: GLOSS_DIMENSIONS.map((dimension, idx) => ({
         id: `gconst-${dimension}`,
@@ -157,6 +203,10 @@ window.ConlangParserCore = (() => {
       ...blank,
       ...parserInstance,
       conlangId: id,
+      phonotacticsConstraints: Array.isArray(parserInstance?.phonotacticsConstraints) ? parserInstance.phonotacticsConstraints : [],
+      infoStructConstraints: Array.isArray(parserInstance?.infoStructConstraints) ? parserInstance.infoStructConstraints : [],
+      fusionalTemplates: Array.isArray(parserInstance?.fusionalTemplates) ? parserInstance.fusionalTemplates : [],
+      syntaxDocuments: Array.isArray(parserInstance?.syntaxDocuments) ? parserInstance.syntaxDocuments : [],
       syntaxConfig: { ...blank.syntaxConfig, ...(parserInstance?.syntaxConfig || {}) },
       embeddings: { ...blank.embeddings, ...(parserInstance?.embeddings || {}) },
       mowlInfluence: { ...blank.mowlInfluence, ...(parserInstance?.mowlInfluence || {}) }
@@ -304,6 +354,146 @@ window.ConlangParserCore = (() => {
       .join(' ');
   }
 
+  function normalizeAlignmentSpans(alignments = []) {
+    if (!Array.isArray(alignments)) return [];
+    return alignments
+      .map((a) => {
+        if (!a || typeof a !== 'object') return null;
+        const unit = String(a.unit || a.token || a.phone || a.label || '').trim();
+        const kind = String(a.kind || (a.phone ? 'phone' : 'word')).toLowerCase();
+        const xmin = Number.isFinite(Number(a.xmin)) ? Number(a.xmin) : (Number.isFinite(Number(a.start)) ? Number(a.start) : null);
+        const xmax = Number.isFinite(Number(a.xmax)) ? Number(a.xmax) : (Number.isFinite(Number(a.end)) ? Number(a.end) : null);
+        const confidence = Number.isFinite(Number(a.confidence)) ? Number(a.confidence) : null;
+        return { unit, kind, xmin, xmax, confidence };
+      })
+      .filter(Boolean);
+  }
+
+  function extractSemanticDomainsForEntry(parser, sel = {}) {
+    const lemmaLow = String(sel.lemma || sel.surface || '').toLowerCase();
+    const match = (parser?.lexicon || []).find(
+      (lx) =>
+        String(lx.lemma || '').toLowerCase() === lemmaLow ||
+        String(lx.form || '').toLowerCase() === lemmaLow
+    );
+    const fromFlex = match?.flexMeta?.senses?.flatMap((s) => s.semanticDomains || []) || [];
+    const fromTags = (sel.tags || [])
+      .filter((t) => /^SEMDOM[:/]/i.test(String(t)))
+      .map((t) => ({ code: '', name: String(t).replace(/^SEMDOM[:/]/i, ''), owlClass: match?.ontoClass || '' }));
+    const merged = [...fromFlex, ...fromTags];
+    const seen = new Set();
+    return merged.filter((d) => {
+      const key = `${d.code || ''}|${d.name || ''}|${d.owlClass || ''}`.toLowerCase();
+      if (seen.has(key) || !key.replace(/\|/g, '')) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+
+  function matchTokenAlignment(surface, index, wordAlignments, phoneAlignments) {
+    const low = String(surface || '').toLowerCase();
+    const wordSpan = wordAlignments.find(
+      (a) => (a.index !== undefined && Number(a.index) === index) || String(a.unit || '').toLowerCase() === low
+    ) || wordAlignments[index] || null;
+
+    let phones = [];
+    if (wordSpan && Number.isFinite(wordSpan.xmin) && Number.isFinite(wordSpan.xmax)) {
+      phones = phoneAlignments.filter(
+        (p) => Number.isFinite(p.xmin) && Number.isFinite(p.xmax) && p.xmin >= wordSpan.xmin - 1e-6 && p.xmax <= wordSpan.xmax + 1e-6
+      );
+    }
+    return { wordAlignment: wordSpan, phoneAlignments: phones };
+  }
+
+  function buildSyntaxTreesByFormalism(rawText, tokens = [], spans = {}, parser = null, rrgTree = null) {
+    const S = window.VisualSyntaxSchema;
+    const pragApi = window.ConlangPragmaticsGrammarFst;
+    const wordTokens = (tokens || []).filter((t) => t.pos !== 'PUNCT');
+
+    if (pragApi?.projectParseToSyntaxDocuments) {
+      return pragApi.projectParseToSyntaxDocuments(rawText, wordTokens, spans, parser, rrgTree);
+    }
+
+    if (!S || !wordTokens.length) {
+      return { rrg: rrgTree || null };
+    }
+
+    // Lightweight default projections into VisualSyntaxSchema for RRG and HPSG
+    const rrgRoot = S.createNode({
+      id: 'p-rrg-clause',
+      label: `CLAUSE (${spans.speechActs?.[0]?.illocution || 'DECL'})`,
+      rrg: { layer: 'CLAUSE', nodeType: 'CLAUSE', macrorole: 'NONE', projection: 'constituent' }
+    });
+    const rrgCore = S.createNode({
+      id: 'p-rrg-core',
+      label: 'CORE',
+      rrg: { layer: 'CORE', nodeType: 'CORE', macrorole: 'NONE', projection: 'constituent' }
+    });
+    const rrgNodes = [rrgRoot, rrgCore];
+    const rrgEdges = [S.createEdge({ type: 'dominance', from: rrgRoot.id, to: rrgCore.id })];
+
+    const hpsgRoot = S.createNode({
+      id: 'p-hpsg-s',
+      label: 'S (parsed)',
+      hpsgRole: 'Mother',
+      avm: S.createAvm('hd-subj-ph', [{ attr: 'HEAD', valType: 'atom', value: 'verb' }])
+    });
+    const hpsgNodes = [hpsgRoot];
+    const hpsgEdges = [];
+
+    wordTokens.forEach((tok, i) => {
+      const fm = S.createFusionalMorphology({
+        surface: tok.surface,
+        morphemes: tok.morphemes || [tok.surface],
+        gloss: (tok.glossParts || []).join('.'),
+        translation: tok.translation || tok.surface,
+        stemName: tok.stemName || ''
+      });
+
+      const rn = S.createNode({
+        id: `p-rrg-t${i}`,
+        label: `${tok.syntacticNode || 'RP'} <${tok.pos}>`,
+        word: tok.surface,
+        rrg: { layer: tok.rrgLayer || 'CORE', nodeType: tok.syntacticNode || 'RP', macrorole: 'ARG', projection: 'constituent' },
+        fusionalMorphology: fm
+      });
+      rrgNodes.push(rn);
+      rrgEdges.push(S.createEdge({ type: 'dominance', from: rrgCore.id, to: rn.id }));
+
+      const hn = S.createNode({
+        id: `p-hpsg-t${i}`,
+        label: tok.pos || 'LEX',
+        word: tok.surface,
+        hpsgRole: tok.pos === 'V' ? 'Head-Dtr' : 'Non-Head-Dtr',
+        avm: tok.avm ? cloneAvm(tok.avm) : S.createAvm('word', [{ attr: 'POS', valType: 'atom', value: (tok.pos || 'lex').toLowerCase() }]),
+        fusionalMorphology: fm
+      });
+      hpsgNodes.push(hn);
+      hpsgEdges.push(S.createEdge({ type: 'dominance', from: hpsgRoot.id, to: hn.id, label: hn.hpsgRole }));
+    });
+
+    return {
+      rrg: S.createDocument({
+        title: `RRG Parse: ${rawText.slice(0, 40)}`,
+        formalism: 'rrg',
+        scopeKey: parser?.mowlInfluence?.scopeKey || '',
+        languageCode: parser?.languageCode || '',
+        rootId: rrgRoot.id,
+        nodes: rrgNodes,
+        edges: rrgEdges
+      }),
+      hpsg: S.createDocument({
+        title: `HPSG Parse: ${rawText.slice(0, 40)}`,
+        formalism: 'hpsg',
+        scopeKey: parser?.mowlInfluence?.scopeKey || '',
+        languageCode: parser?.languageCode || '',
+        rootId: hpsgRoot.id,
+        nodes: hpsgNodes,
+        edges: hpsgEdges
+      })
+    };
+  }
+
   function parseMultilevel(parserOrConlangId, inputText, opts = {}) {
     const parser =
       typeof parserOrConlangId === 'string'
@@ -315,6 +505,11 @@ window.ConlangParserCore = (() => {
     const phonApi = window.ConlangPhonologyFst;
     const morphApi = window.ConlangMorphLexiconFst;
     const pragApi = window.ConlangPragmaticsGrammarFst;
+
+    const normalizedAlignments = normalizeAlignmentSpans(opts.alignments || opts.alignmentSpans || []);
+    const wordAlignments = normalizedAlignments.filter((a) => a.kind !== 'phone');
+    const phoneAlignments = normalizedAlignments.filter((a) => a.kind === 'phone');
+    const activeFeatures = Array.isArray(opts.features) ? opts.features : [];
 
     const lattice = rawTokens.map((tok, idx) => {
       if (PUNCT_RE.test(tok)) {
@@ -338,7 +533,7 @@ window.ConlangParserCore = (() => {
         : { ipa: tok, syllables: [tok], tone: '', stress: 'primary', prosody: 'declarative', allophones: [] };
 
       const readings = morphApi?.generateReadings
-        ? morphApi.generateReadings(parser, tok, phonology)
+        ? morphApi.generateReadings(parser, tok, phonology, { features: activeFeatures })
         : [{
             surface: tok, lemma: tok, elementType: 'pos', pos: 'LEX', syntacticNode: 'RP', rrgLayer: 'CORE',
             morphemes: [tok], glossParts: [tok.toUpperCase()], translation: tok, tags: ['LEX'],
@@ -353,10 +548,16 @@ window.ConlangParserCore = (() => {
       ? pragApi.applyBidirectionalConstraints(parser, lattice, spans, opts)
       : lattice.map((cell) => ({ ...cell, selected: cell.readings[0], alternatives: cell.readings.slice(1) }));
 
+    let nonPunctIdx = 0;
     const tokens = resolved.map((cell) => {
       const sel = cell.selected;
       const ctxWords = lattice.filter((x) => !x.isPunct && x.index !== cell.index).map((x) => x.surface.toLowerCase());
       const embScore = computeEmbeddingContextScore(parser, cell.surface.toLowerCase(), ctxWords);
+      const semanticDomains = cell.isPunct ? [] : extractSemanticDomainsForEntry(parser, sel);
+      const align = cell.isPunct
+        ? { wordAlignment: null, phoneAlignments: [] }
+        : matchTokenAlignment(cell.surface, nonPunctIdx++, wordAlignments, phoneAlignments);
+
       return {
         index: cell.index,
         surface: cell.surface,
@@ -364,14 +565,19 @@ window.ConlangParserCore = (() => {
         elementType: sel.elementType,
         syntacticNode: sel.syntacticNode,
         rrgLayer: sel.rrgLayer,
+        stemName: sel.stemName || null,
         morphemes: sel.morphemes,
         glossParts: sel.glossParts,
         translation: sel.translation || sel.lemma,
         tags: sel.tags,
+        semanticDomains,
+        alignment: align.wordAlignment,
+        phoneAlignments: align.phoneAlignments,
         avm: sel.avm,
         phonology: cell.phonology,
         clauseBoundary: cell.clauseBoundary,
         phraseBoundary: cell.phraseBoundary,
+        constraintViolations: sel.constraintViolations || sel.featureViolations || [],
         score: Number((sel.score + embScore).toFixed(3)),
         embeddingInfluence: Number(embScore.toFixed(3)),
         alternativesCount: (cell.alternatives || []).length
@@ -397,11 +603,25 @@ window.ConlangParserCore = (() => {
 
     const glossLine = tokens.map((t, i) => `${t.pos === 'PUNCT' || i === 0 ? '' : ' '}${(t.glossParts || []).join('.')}`).join('').trim();
     const translationLine = pragApi?.synthesizeTranslation
-      ? pragApi.synthesizeTranslation(rawText, tokens, spans)
+      ? pragApi.synthesizeTranslation(rawText, tokens, spans, parser)
       : tokens.filter((t) => t.pos !== 'PUNCT').map((t) => t.translation).join(' ');
     const syntaxTree = pragApi?.buildRrgTree ? pragApi.buildRrgTree(rawText, tokens, spans, parser) : { label: 'CLAUSE (RRG)', children: [] };
 
-    return {
+    const allSemanticDomains = [];
+    const seenDom = new Set();
+    for (const t of tokens) {
+      for (const d of t.semanticDomains || []) {
+        const key = `${d.code || ''}|${d.name || ''}`;
+        if (!seenDom.has(key)) {
+          seenDom.add(key);
+          allSemanticDomains.push(d);
+        }
+      }
+    }
+
+    const syntaxTreesByFormalism = buildSyntaxTreesByFormalism(rawText, tokens, spans, parser, syntaxTree);
+
+    const baseResult = {
       conlangId: parser.conlangId,
       languageCode: parser.languageCode || parser.conlangId,
       conlang: parser.name,
@@ -412,9 +632,30 @@ window.ConlangParserCore = (() => {
       glossLine,
       translationLine,
       spans,
+      alignments: normalizedAlignments,
+      semanticDomains: allSemanticDomains,
       syntaxTree,
+      syntaxTreesByFormalism,
       tokens,
       embeddingsVocabSize: Object.keys(parser.embeddings?.vectors || {}).length
+    };
+
+    const guardrailReport = window.HpsgConstraintCompiler?.validateParseAgainstGuardrails
+      ? window.HpsgConstraintCompiler.validateParseAgainstGuardrails(parser, baseResult)
+      : {
+          passed: true,
+          activeCounts: {
+            grammar: (parser.hpsgAvmConstraints || []).filter((c) => c.enabled !== false).length,
+            phonotactics: (parser.phonotacticsConstraints || []).filter((c) => c.enabled !== false).length,
+            infoStructure: (parser.infoStructConstraints || []).filter((c) => c.enabled !== false).length,
+            total: 0
+          },
+          violations: []
+        };
+
+    return {
+      ...baseResult,
+      guardrailReport
     };
   }
 
@@ -423,6 +664,6 @@ window.ConlangParserCore = (() => {
     escapeRegExp, cleanValue, createEmptyAvm, cloneAvm, flattenAvmPaths, tokenizeText,
     createBlankParser, getParserForConlang, setParserForConlang, deleteParserForConlang, listConlangParsers,
     hashTokenToVector, normalizeVector, cosineSimilarity, trainWordEmbeddings, computeEmbeddingContextScore,
-    formatBoundaryStream, parseMultilevel
+    formatBoundaryStream, normalizeAlignmentSpans, extractSemanticDomainsForEntry, parseMultilevel
   };
 })();

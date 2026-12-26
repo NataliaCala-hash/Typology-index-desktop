@@ -4,9 +4,12 @@
 //   1. Unbounded local generation (no max_tokens cap)
 //   2. Two-tier context budget (Tier 1: mOWL neighborhood; Tier 2: topic/occurrence overlap)
 //   3. Strict per-language / per-conlang isolation (scopeKey, parserCode, grammarConfig, Word2Vec)
-//   4. Parser-grounded conlang Q&A + re-derived morphemes/glosses + UNK proposal queue
-//   5. Actual-language training profiles (respond in real languages & parse fragments)
-//   6. Model/subsystem delegation to AiAgentBridge (walks, Word2Vec/mOWL embeddings, parser, ASR, abort)
+//   4. Compiled HPSG syntax guardrails (grammatical, phonotactic, information-structural)
+//      injected into systemPrompt + post-generation violation check & auto-repair loop
+//   5. Parser-grounded conlang Q&A + re-derived morphemes/glosses + UNK & FLEx proposal queue
+//      (lexemes, senses, reversals, and inflection stem-names)
+//   6. Actual-language training profiles (respond in real languages & parse fragments)
+//   7. Model/subsystem delegation to AiAgentBridge (walks, Word2Vec/mOWL embeddings, parser, ASR, abort)
 
 window.ConlangAiBridge = (() => {
   const DEFAULT_CONFIG = {
@@ -68,6 +71,182 @@ window.ConlangAiBridge = (() => {
 
   function isYucatecCode(langCode) {
     return /^(yua|yucatec)$/i.test(String(langCode || '').trim());
+  }
+
+  function buildGuardrailPromptBlock(parser = null) {
+    if (!parser) return '';
+    if (window.AiAgentBridge?.getGuardrailSummary) {
+      const summary = window.AiAgentBridge.getGuardrailSummary(parser);
+      if (summary) return summary;
+    }
+    if (window.HpsgConstraintCompiler?.summarizeGuardrailsForPrompt) {
+      const block = window.HpsgConstraintCompiler.summarizeGuardrailsForPrompt(parser);
+      if (block) return `ACTIVE HPSG LANGUAGE GUARDRAILS (MUST OBEY):\n${block}`;
+    }
+
+    const lines = [];
+    const gram = (parser.hpsgAvmConstraints || []).filter((c) => c.enabled !== false);
+    const phon = (parser.phonotacticsConstraints || []).filter((c) => c.enabled !== false);
+    const info = (parser.infoStructConstraints || []).filter((c) => c.enabled !== false);
+
+    if (gram.length) {
+      lines.push(
+        `Grammatical HPSG Guardrails (${gram.length}): ` +
+          gram
+            .slice(0, 12)
+            .map((c) => `[${c.operator || 'REQUIRE'}] ${c.name}${c.requiredFeatures?.length ? ` (req:${c.requiredFeatures.join('.')})` : ''}`)
+            .join('; ')
+      );
+    }
+    if (phon.length) {
+      lines.push(
+        `Phonotactic HPSG Guardrails (${phon.length}): ` +
+          phon
+            .slice(0, 10)
+            .map((c) => `[${c.operator || 'REQUIRE'}] ${c.name}${c.syllableTemplate ? ` (syll:${c.syllableTemplate})` : ''}${c.pattern ? ` (/${c.pattern}/)` : ''}`)
+            .join('; ')
+      );
+    }
+    if (info.length) {
+      lines.push(
+        `Information-Structure HPSG Guardrails (${info.length}): ` +
+          info
+            .slice(0, 10)
+            .map((c) => `[${c.operator || 'REQUIRE'}] ${c.name} (${c.role || 'FOCUS'}${c.position ? `@${c.position}` : ''})`)
+            .join('; ')
+      );
+    }
+
+    return lines.length ? `ACTIVE HPSG LANGUAGE GUARDRAILS (MUST OBEY):\n${lines.join('\n')}` : '';
+  }
+
+  function formatGuardrailRepairNote(unknownTokens = [], violations = []) {
+    const parts = [];
+    if (unknownTokens.length) {
+      parts.push(`Unknown tokens in FST: ${unknownTokens.join(', ')}. Use known stems/affixes or include clear proposals.`);
+    }
+    if (violations.length) {
+      const vLines = violations.map((v, idx) => {
+        const dom = String(v.domain || 'grammar').toUpperCase();
+        const name = v.constraintName || v.constraintId || 'Constraint';
+        const hint = v.repairHint ? ` Repair hint: ${v.repairHint}` : '';
+        return `${idx + 1}. [${dom}] ${name}: ${v.message}${hint}`;
+      });
+      parts.push(`HPSG Guardrail Violations (MUST FIX):\n${vLines.join('\n')}`);
+    }
+    return parts.join('\n\n');
+  }
+
+  function normalizeProposalType(raw = {}) {
+    const explicit = String(raw.proposalType || raw.kind || raw.type || '').trim().toLowerCase();
+    if (/stem/.test(explicit) || (raw.stemName && raw.stemForm)) return 'stem-name';
+    if (/rev/.test(explicit) || (raw.reversalForm && (raw.targetForm || raw.form))) return 'reversal';
+    if (/sense/.test(explicit) || (raw.senseGloss && (raw.targetForm || raw.form))) return 'sense';
+    return 'lexeme';
+  }
+
+  function makeProposalDedupKey(p) {
+    const pType = normalizeProposalType(p);
+    const baseForm = String(p.targetForm || p.form || '').trim().toLowerCase();
+    if (pType === 'stem-name') {
+      return `stem-name:${baseForm}:${String(p.stemName || '').toLowerCase()}:${String(p.stemForm || '').toLowerCase()}`;
+    }
+    if (pType === 'reversal') {
+      return `reversal:${baseForm}:${String(p.reversalLang || 'en').toLowerCase()}:${String(p.reversalForm || '').toLowerCase()}`;
+    }
+    if (pType === 'sense') {
+      return `sense:${baseForm}:${String(p.senseGloss || p.gloss || '').toLowerCase()}`;
+    }
+    return `lexeme:${baseForm}`;
+  }
+
+  function normalizeStructuredProposal(raw = {}, utterance = '') {
+    const proposalType = normalizeProposalType(raw);
+    const form = String(raw.form || raw.targetForm || '').trim();
+    if (!form) return null;
+
+    if (proposalType === 'stem-name') {
+      const stemName = String(raw.stemName || 'Allomorph Stem').trim();
+      const stemForm = String(raw.stemForm || '').trim();
+      if (!stemForm) return null;
+      const features = Array.isArray(raw.features)
+        ? raw.features.map((f) => String(f).trim().toUpperCase()).filter(Boolean)
+        : String(raw.features || '').split(/[\s,;]+/).map((f) => f.trim().toUpperCase()).filter(Boolean);
+      return {
+        id: `prop-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+        proposalType: 'stem-name',
+        form,
+        targetForm: form,
+        stemName,
+        stemForm,
+        features,
+        pos: String(raw.pos || 'V').toUpperCase(),
+        gloss: String(raw.gloss || `${stemName}:${stemForm}`).trim(),
+        definition: String(raw.definition || raw.notes || `Stem name "${stemName}" -> ${stemForm}`).trim(),
+        sourceUtterance: utterance,
+        createdAt: new Date().toISOString()
+      };
+    }
+
+    if (proposalType === 'reversal') {
+      const reversalForm = String(raw.reversalForm || raw.gloss || '').trim();
+      if (!reversalForm) return null;
+      const reversalLang = String(raw.reversalLang || raw.lang || 'en').trim().toLowerCase();
+      return {
+        id: `prop-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+        proposalType: 'reversal',
+        form,
+        targetForm: form,
+        reversalForm,
+        reversalLang,
+        pos: String(raw.pos || 'LEX').toUpperCase(),
+        gloss: reversalForm,
+        definition: String(raw.definition || `Reversal (${reversalLang}): ${reversalForm} -> ${form}`).trim(),
+        sourceUtterance: utterance,
+        createdAt: new Date().toISOString()
+      };
+    }
+
+    if (proposalType === 'sense') {
+      const senseGloss = String(raw.senseGloss || raw.gloss || '').trim();
+      if (!senseGloss) return null;
+      return {
+        id: `prop-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+        proposalType: 'sense',
+        form,
+        targetForm: form,
+        senseGloss,
+        pos: String(raw.pos || 'LEX').toUpperCase(),
+        gloss: senseGloss,
+        definition: String(raw.definition || senseGloss).trim(),
+        semanticDomain: raw.semanticDomain || null,
+        ontoClass: String(raw.ontoClass || '').trim(),
+        sourceUtterance: utterance,
+        createdAt: new Date().toISOString()
+      };
+    }
+
+    return {
+      id: `prop-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+      proposalType: 'lexeme',
+      form,
+      lemma: String(raw.lemma || form).trim(),
+      pos: String(raw.pos || 'N').toUpperCase(),
+      elementType: String(raw.elementType || 'pos').toLowerCase(),
+      attachment: String(raw.attachment || ''),
+      gloss: String(raw.gloss || form.toUpperCase()).trim(),
+      definition: String(raw.definition || 'Auto-proposed from AI bridge').trim(),
+      ontoClass: String(raw.ontoClass || '').trim(),
+      semanticDomain: raw.semanticDomain || null,
+      reversalForm: String(raw.reversalForm || '').trim(),
+      reversalLang: String(raw.reversalLang || 'en').trim().toLowerCase(),
+      stemName: String(raw.stemName || '').trim(),
+      stemForm: String(raw.stemForm || '').trim(),
+      features: Array.isArray(raw.features) ? raw.features : [],
+      morphemeHint: String(raw.morphemeHint || form).trim(),
+      sourceUtterance: utterance,
+      createdAt: new Date().toISOString()
+    };
   }
 
   // ==================== ACTUAL-LANGUAGE TRAINING & FRAGMENT PARSING ====================
@@ -184,14 +363,16 @@ window.ConlangAiBridge = (() => {
       .map((h) => `${h.form}(${h.pos})=${h.gloss}`)
       .join(', ');
 
-    const gCfg = page?.grammarConfig;
+    const gCfg = page?.grammarConfig || parser?.syntaxConfig;
     const grammarBlock = gCfg
       ? `Grammar Config: wordOrder=${gCfg.wordOrder || 'unset'}, syllable=${gCfg.syllableTemplate || 'unset'}, phonotactics=${gCfg.phonotacticsRules || 'none'}`
       : '';
+    const guardrailBlock = buildGuardrailPromptBlock(parser);
 
     const systemPrompt = [
       `You are a native-level speaker and linguist trained on real-language samples for "${prof.label}" (${prof.langCode}).`,
       grammarBlock,
+      guardrailBlock,
       mode === 'parse-fragment'
         ? 'Task: Parse the user text fragment into morphemes, POS/UD tags, interlinear gloss, and translation.'
         : `Task: Respond naturally in ${prof.label} (${prof.langCode}) while also providing an interlinear gloss and English translation.`,
@@ -221,7 +402,13 @@ window.ConlangAiBridge = (() => {
         ? window.ApertiumYuaImporter.glossYucatecText(targetText, parser || null)
         : null);
 
-    return { ...parsed, scopeKey, fstCheck, profile: prof };
+    const guardrailReport =
+      fstCheck?.guardrailReport ||
+      (parser && fstCheck && window.AiAgentBridge?.evaluateGuardrailReport
+        ? window.AiAgentBridge.evaluateGuardrailReport(parser, fstCheck)
+        : null);
+
+    return { ...parsed, scopeKey, fstCheck, guardrailReport, profile: prof };
   }
 
   // ==================== TWO-TIER CONTEXT + PARSER VERIFICATION ====================
@@ -330,12 +517,33 @@ window.ConlangAiBridge = (() => {
         ? window.ConlangParserCore.parseMultilevel(parser, utterance)
         : bridged || null;
 
-    const hintMap = new Map(
-      (modelProposals || []).filter((p) => p?.form).map((p) => [String(p.form).trim().toLowerCase(), p])
-    );
+    const guardrailReport =
+      parseRes?.guardrailReport ||
+      (parser && parseRes && window.AiAgentBridge?.evaluateGuardrailReport
+        ? window.AiAgentBridge.evaluateGuardrailReport(parser, parseRes)
+        : null);
+
+    if (parseRes && guardrailReport && !parseRes.guardrailReport) {
+      parseRes.guardrailReport = guardrailReport;
+    }
+
+    const hintMap = new Map();
+    const structuredModelProposals = [];
+    for (const rawProp of Array.isArray(modelProposals) ? modelProposals : []) {
+      const norm = normalizeStructuredProposal(rawProp, utterance);
+      if (!norm) continue;
+      if (norm.proposalType === 'lexeme') {
+        hintMap.set(norm.form.toLowerCase(), norm);
+      } else {
+        structuredModelProposals.push(norm);
+      }
+    }
+
     const unknownTokens = [];
     const newProposals = [];
+    const seenDedup = new Set();
 
+    // 1. Flag UNK tokens from parser and merge any matching lexeme hints
     for (const tok of parseRes?.tokens || []) {
       if (tok.pos === 'PUNCT') continue;
       if (tok.pos !== 'UNK' && !(tok.tags || []).includes('UNK')) continue;
@@ -344,24 +552,47 @@ window.ConlangAiBridge = (() => {
       if (!surface || unknownTokens.includes(key)) continue;
       unknownTokens.push(key);
       const hint = hintMap.get(key) || {};
-      newProposals.push({
-        id: `prop-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
-        form: surface,
-        lemma: String(hint.lemma || surface).trim(),
-        pos: String(hint.pos || 'N').toUpperCase(),
-        elementType: String(hint.elementType || 'pos').toLowerCase(),
-        attachment: String(hint.attachment || ''),
-        gloss: String(hint.gloss || key.toUpperCase()).trim(),
-        definition: String(hint.definition || 'Auto-proposed from AI bridge').trim(),
-        ontoClass: String(hint.ontoClass || ''),
-        morphemeHint: (tok.morphemes || []).join('-'),
-        sourceUtterance: utterance,
-        createdAt: new Date().toISOString()
-      });
+      const prop = normalizeStructuredProposal(
+        {
+          ...hint,
+          proposalType: 'lexeme',
+          form: surface,
+          lemma: String(hint.lemma || surface).trim(),
+          pos: String(hint.pos || 'N').toUpperCase(),
+          elementType: String(hint.elementType || 'pos').toLowerCase(),
+          attachment: String(hint.attachment || ''),
+          gloss: String(hint.gloss || key.toUpperCase()).trim(),
+          definition: String(hint.definition || 'Auto-proposed from AI bridge').trim(),
+          morphemeHint: (tok.morphemes || []).join('-')
+        },
+        utterance
+      );
+      if (prop) {
+        const dk = makeProposalDedupKey(prop);
+        seenDedup.add(dk);
+        newProposals.push(prop);
+      }
+    }
+
+    // 2. Also accept explicit FLEx sense, reversal, stem-name, or standalone lexeme proposals
+    for (const sp of structuredModelProposals) {
+      const dk = makeProposalDedupKey(sp);
+      if (seenDedup.has(dk)) continue;
+      seenDedup.add(dk);
+      newProposals.push(sp);
+    }
+
+    for (const [k, hint] of hintMap.entries()) {
+      if (unknownTokens.includes(k)) continue;
+      const dk = makeProposalDedupKey(hint);
+      if (seenDedup.has(dk)) continue;
+      seenDedup.add(dk);
+      newProposals.push(hint);
     }
 
     return {
       parseRes,
+      guardrailReport,
       phoneticSegmentation: parseRes?.phoneticSegmentation || '',
       morphemeLine: parseRes?.morphemeLine || '',
       glossLine: parseRes?.glossLine || '',
@@ -375,20 +606,34 @@ window.ConlangAiBridge = (() => {
 
   function enqueueProposals(cl, proposals = []) {
     const queue = ensureProposalQueue(cl);
-    const seen = new Set([
-      ...(cl.lexicon || []).map((x) => String(x.form || '').toLowerCase()),
-      ...queue.map((x) => String(x.form || '').toLowerCase())
-    ]);
+    const existingLexForms = new Set(
+      (cl.lexicon || []).map((x) => `lexeme:${String(x.form || '').toLowerCase()}`)
+    );
+    const queuedKeys = new Set(queue.map((q) => makeProposalDedupKey(q)));
     const added = [];
-    for (const p of proposals) {
-      const k = String(p.form || '').toLowerCase();
-      if (!k || seen.has(k)) continue;
-      seen.add(k);
+
+    for (const raw of proposals) {
+      const p = raw?.proposalType ? raw : normalizeStructuredProposal(raw, raw?.sourceUtterance || '');
+      if (!p) continue;
+      const dk = makeProposalDedupKey(p);
+      if (queuedKeys.has(dk)) continue;
+      if (p.proposalType === 'lexeme' && existingLexForms.has(dk)) continue;
+      queuedKeys.add(dk);
       queue.unshift(p);
       added.push(p);
     }
     if (added.length) window.StudioStore?.saveNow?.();
     return added;
+  }
+
+  function findLexiconEntry(cl, targetForm) {
+    const low = String(targetForm || '').trim().toLowerCase();
+    if (!low || !Array.isArray(cl?.lexicon)) return null;
+    return (
+      cl.lexicon.find((e) => String(e.form || '').trim().toLowerCase() === low) ||
+      cl.lexicon.find((e) => String(e.lemma || '').trim().toLowerCase() === low) ||
+      null
+    );
   }
 
   function approveProposal(cl, parser, proposalId, overrides = {}) {
@@ -398,6 +643,108 @@ window.ConlangAiBridge = (() => {
     const prop = { ...queue[idx], ...overrides };
     queue.splice(idx, 1);
 
+    const flexCore = window.FlexDictionaryCore;
+    flexCore?.ensureTargetState?.(cl);
+    const pType = normalizeProposalType(prop);
+
+    // Handle FLEx Sense, Reversal, or Stem-Name proposals on an existing (or newly scaffolded) entry
+    if (pType === 'sense' || pType === 'reversal' || pType === 'stem-name') {
+      let targetEntry = findLexiconEntry(cl, prop.targetForm || prop.form);
+      if (!targetEntry) {
+        targetEntry = {
+          id: `lx-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          form: prop.targetForm || prop.form,
+          lemma: (prop.targetForm || prop.form).replace(/^-+|-+$|^=+|=+$/g, ''),
+          ipa: '',
+          variants: [],
+          elementType: 'pos',
+          attachment: '',
+          pos: (prop.pos || 'LEX').toUpperCase(),
+          rrg: { syntacticNode: null, rrgLayer: 'CORE', macrorole: 'NONE', peripheryType: null },
+          gloss: prop.senseGloss || prop.reversalForm || prop.gloss || prop.form,
+          definition: prop.definition || '',
+          ontoClass: prop.ontoClass || '',
+          ontoProperty: '',
+          glossSpec: { partOfSpeech: (prop.pos || 'LEX').toUpperCase() },
+          avm: { type: 'pos', tag: '', rows: [] }
+        };
+        cl.lexicon.unshift(targetEntry);
+      }
+
+      const fm = flexCore?.ensureEntryFlexMeta
+        ? flexCore.ensureEntryFlexMeta(targetEntry)
+        : (targetEntry.flexMeta = targetEntry.flexMeta || { senses: [], stemNames: [], etymology: {}, cvPattern: '', mediaRefs: [], customFields: [] });
+
+      if (pType === 'sense') {
+        const sGloss = String(prop.senseGloss || prop.gloss || '').trim();
+        const nextNum = (fm.senses?.length || 0) + 1;
+        fm.senses.push({
+          id: `sns-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          senseNumber: nextNum,
+          gloss: sGloss,
+          definition: String(prop.definition || sGloss).trim(),
+          pos: String(prop.pos || targetEntry.pos || 'LEX').toUpperCase(),
+          semanticDomains: prop.semanticDomain
+            ? [prop.semanticDomain]
+            : prop.ontoClass
+            ? [{ code: '0', name: prop.ontoClass, owlClass: prop.ontoClass }]
+            : [],
+          reversals: sGloss ? [{ lang: 'en', form: sGloss }] : [],
+          examples: []
+        });
+        if (!targetEntry.gloss) targetEntry.gloss = sGloss;
+      } else if (pType === 'reversal') {
+        const revForm = String(prop.reversalForm || prop.gloss || '').trim();
+        const revLang = String(prop.reversalLang || 'en').trim().toLowerCase();
+        if (!fm.senses.length) {
+          fm.senses.push({
+            id: `sns-${Date.now()}`,
+            senseNumber: 1,
+            gloss: targetEntry.gloss || revForm,
+            definition: targetEntry.definition || '',
+            pos: targetEntry.pos || 'LEX',
+            semanticDomains: [],
+            reversals: [],
+            examples: []
+          });
+        }
+        if (revForm && !fm.senses[0].reversals.some((r) => r.form.toLowerCase() === revForm.toLowerCase() && (r.lang || 'en') === revLang)) {
+          fm.senses[0].reversals.push({ lang: revLang, form: revForm });
+        }
+      } else if (pType === 'stem-name') {
+        const sName = String(prop.stemName || 'Allomorph Stem').trim();
+        const sForm = String(prop.stemForm || '').trim();
+        const sFeats = Array.isArray(prop.features)
+          ? prop.features
+          : String(prop.features || '').split(/[\s,;]+/).filter(Boolean);
+        if (flexCore?.addStemName) {
+          flexCore.addStemName(cl, targetEntry, {
+            name: sName,
+            stemForm: sForm,
+            features: sFeats,
+            notes: prop.definition || ''
+          });
+        } else {
+          fm.stemNames.push({
+            id: `stem-${Date.now()}`,
+            name: sName,
+            stemForm: sForm,
+            features: sFeats.map((f) => f.toUpperCase()),
+            notes: prop.definition || ''
+          });
+        }
+      }
+
+      if (parser && window.ConlangMorphLexiconFst?.addLexeme) {
+        window.ConlangMorphLexiconFst.addLexeme(parser, targetEntry);
+        cl.parserState = parser;
+      }
+      window.ConlangLexiconUI?.syncLexemeToMowl?.(cl, targetEntry);
+      window.StudioStore?.saveNow?.();
+      return targetEntry;
+    }
+
+    // Default: Full Lexeme proposal (with optional embedded FLEx fields)
     const entry = {
       id: `lx-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       form: prop.form,
@@ -415,6 +762,24 @@ window.ConlangAiBridge = (() => {
       glossSpec: { partOfSpeech: (prop.pos || 'N').toUpperCase() },
       avm: { type: prop.elementType || 'pos', tag: '', rows: [] }
     };
+
+    if (flexCore?.ensureEntryFlexMeta) {
+      const fm = flexCore.ensureEntryFlexMeta(entry);
+      if (prop.reversalForm) {
+        fm.senses[0].reversals.push({ lang: prop.reversalLang || 'en', form: prop.reversalForm });
+      }
+      if (prop.semanticDomain) {
+        fm.senses[0].semanticDomains.push(prop.semanticDomain);
+      }
+      if (prop.stemName && prop.stemForm) {
+        flexCore.addStemName(cl, entry, {
+          name: prop.stemName,
+          stemForm: prop.stemForm,
+          features: prop.features || []
+        });
+      }
+    }
+
     cl.lexicon.unshift(entry);
     if (parser && window.ConlangMorphLexiconFst?.addLexeme) {
       window.ConlangMorphLexiconFst.addLexeme(parser, entry);
@@ -440,6 +805,7 @@ window.ConlangAiBridge = (() => {
     const scopeKey = resolveScopeKey(cl, parser);
     const parserCode = resolveParserCode(cl, parser);
     const gCfg = cl?.grammarConfig || parser?.syntaxConfig || {};
+    const guardrailBlock = buildGuardrailPromptBlock(parser);
     const ctx = buildTwoTierContext(cl, parser, {
       topicText: `${userInput} ${history.slice(-2).map((m) => m.content).join(' ')}`,
       budget,
@@ -451,11 +817,12 @@ window.ConlangAiBridge = (() => {
     const systemPrompt = [
       `You are an offline conlang tutor for "${cl?.name || parser?.name || 'Conlang'}" [${parserCode} | ${scopeKey}]. Mode: ${mode}.`,
       `Grammar Config: wordOrder=${gCfg.wordOrder || 'unset'}, syllable=${gCfg.syllableTemplate || 'unset'}, phonotactics=${gCfg.phonotacticsRules || 'none'}.`,
+      guardrailBlock,
       `Tier-1 Lexicon (mOWL): ${ctx.tier1.map((e) => `${e.form}:${e.pos}=${e.gloss}`).join(' | ') || 'none'}`,
       `Tier-2 Lexicon (Topic/Freq): ${ctx.tier2.map((e) => `${e.form}:${e.pos}=${e.gloss}`).join(' | ') || 'none'}`,
       `Corpus: ${ctx.corpus.map((c) => `${c.text} => ${c.translation || ''}`).join(' | ') || 'none'}`,
-      'Return JSON: {"utterance":"...","translation":"...","proposals":[{"form":"...","pos":"N","gloss":"..."}]}'
-    ].join('\n');
+      'Return JSON: {"utterance":"...","translation":"...","proposals":[{"proposalType":"lexeme|sense|reversal|stem-name","form":"...","pos":"N","gloss":"...","senseGloss":"...","reversalForm":"...","stemName":"...","stemForm":"...","features":["IRR"]}]}'
+    ].filter(Boolean).join('\n');
 
     let repairNote = '';
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -470,8 +837,13 @@ window.ConlangAiBridge = (() => {
       );
       const draft = safeParseJson(raw) || { utterance: String(raw || '').trim(), translation: '', proposals: [] };
       if (!draft.utterance) continue;
+
       const verified = verifyWithMultilevelParser(cl, parser, draft.utterance, draft.proposals);
-      if (!verified.unknownTokens.length || attempt === maxRetries) {
+      const guardrailViolations = verified.parseRes?.guardrailReport?.violations || verified.guardrailReport?.violations || [];
+      const hasUnk = verified.unknownTokens.length > 0;
+      const hasGuardrailErrors = guardrailViolations.length > 0;
+
+      if ((!hasUnk && !hasGuardrailErrors) || attempt === maxRetries) {
         const queued = enqueueProposals(cl, verified.newProposals);
         return {
           scopeKey,
@@ -479,12 +851,15 @@ window.ConlangAiBridge = (() => {
           utterance: draft.utterance,
           translation: draft.translation || verified.translationLine,
           verified,
+          guardrailReport: verified.parseRes?.guardrailReport || verified.guardrailReport || null,
+          attempts: attempt + 1,
           userParse,
           queuedProposals: queued,
           contextStats: ctx.stats
         };
       }
-      repairNote = `Unknown tokens in FST: ${verified.unknownTokens.join(', ')}. Retry with known stems or clear proposals.`;
+
+      repairNote = formatGuardrailRepairNote(verified.unknownTokens, guardrailViolations);
     }
     return null;
   }
@@ -494,12 +869,14 @@ window.ConlangAiBridge = (() => {
     const scopeKey = activeConlang ? resolveScopeKey(activeConlang, activeParser) : '';
     const parserCode = activeConlang ? resolveParserCode(activeConlang, activeParser) : '';
     const ctx = activeConlang ? buildTwoTierContext(activeConlang, activeParser, { topicText: message, budget, scopeKey }) : null;
+    const guardrailBlock = buildGuardrailPromptBlock(activeParser);
     const systemPrompt = [
       'You are the AI agent inside Typology Index Desktop.',
       `Conlangs: ${(store.conlangs || []).map((c) => c.name).join(', ') || 'none'}.`,
       activeConlang
         ? `Active Conlang: ${activeConlang.name} [${parserCode} | ${scopeKey}]. Tier-1 mOWL: ${ctx.tier1.map((e) => e.form).join(', ')}. Tier-2 Topic: ${ctx.tier2.map((e) => e.form).join(', ')}.`
-        : ''
+        : '',
+      guardrailBlock
     ].filter(Boolean).join('\n');
 
     const reply = await callLocalChat(
@@ -510,7 +887,17 @@ window.ConlangAiBridge = (() => {
       ],
       { scopeKey, conlang: activeConlang, parser: activeParser, langCode: parserCode, mode: 'agent' }
     );
-    return { reply, scopeKey, parserCode, contextStats: ctx?.stats || null };
+
+    let queuedProposals = [];
+    const embeddedJson = safeParseJson(reply);
+    if (activeConlang && Array.isArray(embeddedJson?.proposals) && embeddedJson.proposals.length) {
+      const normalized = embeddedJson.proposals
+        .map((p) => normalizeStructuredProposal(p, message.slice(0, 120)))
+        .filter(Boolean);
+      queuedProposals = enqueueProposals(activeConlang, normalized);
+    }
+
+    return { reply, scopeKey, parserCode, queuedProposals, contextStats: ctx?.stats || null };
   }
 
   function cancelRun(runId) {
@@ -530,6 +917,10 @@ window.ConlangAiBridge = (() => {
     ensureProposalQueue,
     resolveScopeKey,
     resolveParserCode,
+    buildGuardrailPromptBlock,
+    formatGuardrailRepairNote,
+    normalizeProposalType,
+    normalizeStructuredProposal,
     getNaturalLanguageProfile,
     trainNaturalLanguageProfile,
     generateNaturalLanguageTurn,

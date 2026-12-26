@@ -5,8 +5,10 @@
 //   - Praat TextGrid -> text corpus & parallel corpus conversion
 //   - User-extensible Word2Vec embedding layer (appendable texts, training, cosine lookup)
 //   - Bidirectional L2 <-> English translation (parallel exact + lexicon + parser + Word2Vec)
-//   - Single-source-of-truth phonotactics, morphology, lexicon & syntax sync into
-//     ConlangParserCore, AI Agent Bridge, mOWL, and ASR adapters.
+//   - FLEx LIFT/SFM import/export & KWIC concordance helpers
+//   - Single-source-of-truth phonotactics, morphology, lexicon, syntax & compiled HPSG
+//     constraint sync into ConlangParserCore, ConlangFstCgParser, Word2Vec/mOWL,
+//     AiAgentBridge, and ASR adapters while preserving flexMeta.
 
 window.SharedLanguageStudioCore = (() => {
   const SHARED_TABS = [
@@ -58,6 +60,7 @@ window.SharedLanguageStudioCore = (() => {
     if (!Array.isArray(target.parallelCorpus)) target.parallelCorpus = [];
     if (!Array.isArray(target.textCorpusLines)) target.textCorpusLines = [];
     if (!Array.isArray(target.asrTextGrids)) target.asrTextGrids = [];
+    if (!Array.isArray(target.syntaxDocuments)) target.syntaxDocuments = [];
     if (!target.word2vec || typeof target.word2vec !== 'object') {
       target.word2vec = {
         langKey: resolveLanguageKey(target),
@@ -69,6 +72,7 @@ window.SharedLanguageStudioCore = (() => {
         updatedAt: null
       };
     }
+    window.FlexDictionaryCore?.ensureTargetState?.(target);
     return target;
   }
 
@@ -229,7 +233,12 @@ window.SharedLanguageStudioCore = (() => {
     const allTexts = [
       ...(target.textCorpusLines || []),
       ...(target.parallelCorpus || []).flatMap((p) => [p.l2, p.en]),
-      ...(target.lexicon || []).flatMap((w) => [w.form || w.lemma || '', w.gloss || ''])
+      ...(target.interlinearTexts || []).flatMap((txt) => (txt.segments || []).flatMap((s) => [s.vernacular, s.freeTranslation])),
+      ...(target.lexicon || []).flatMap((w) => [
+        w.form || w.lemma || '',
+        w.gloss || '',
+        ...(w.flexMeta?.senses || []).flatMap((s) => [s.gloss || '', s.definition || '', ...(s.reversals || []).map((r) => r.form || '')])
+      ])
     ].filter(Boolean);
 
     for (const txt of allTexts) {
@@ -325,6 +334,19 @@ window.SharedLanguageStudioCore = (() => {
         if (!l2ToEn.has(form)) l2ToEn.set(form, gloss);
         if (!enToL2.has(gloss)) enToL2.set(gloss, form);
       }
+      for (const s of lx.flexMeta?.senses || []) {
+        const sGloss = String(s?.gloss || '').trim().toLowerCase();
+        if (form && sGloss) {
+          if (!l2ToEn.has(form)) l2ToEn.set(form, sGloss);
+          if (!enToL2.has(sGloss)) enToL2.set(sGloss, form);
+        }
+        for (const r of s?.reversals || []) {
+          const revForm = String(r?.form || '').trim().toLowerCase();
+          if (form && revForm && !enToL2.has(revForm)) {
+            enToL2.set(revForm, form);
+          }
+        }
+      }
     }
     for (const p of pairs) {
       const l2Toks = tokenize(p.l2);
@@ -390,37 +412,232 @@ window.SharedLanguageStudioCore = (() => {
     };
   }
 
+  // ==================== FLEx LIFT / SFM / CONCORDANCE HELPERS ====================
+
+  function exportLiftDictionary(target) {
+    ensureConfig(target);
+    if (window.FlexDictionaryCore?.exportLiftXml) {
+      return window.FlexDictionaryCore.exportLiftXml(target);
+    }
+    return '';
+  }
+
+  function importLiftDictionary(target, xmlText, { parser = null, scopeKey = '' } = {}) {
+    ensureConfig(target);
+    const flex = window.FlexDictionaryCore;
+    const count = flex?.importLiftXml ? flex.importLiftXml(target, xmlText) : 0;
+    if (count > 0) {
+      syncAllSubsystems(target, parser, scopeKey);
+    }
+    return count;
+  }
+
+  function exportSfmDictionary(target) {
+    ensureConfig(target);
+    if (window.FlexDictionaryCore?.exportSfm) {
+      return window.FlexDictionaryCore.exportSfm(target);
+    }
+    return '';
+  }
+
+  function importSfmDictionary(target, sfmText, { parser = null, scopeKey = '' } = {}) {
+    ensureConfig(target);
+    const flex = window.FlexDictionaryCore;
+    const count = flex?.importSfm ? flex.importSfm(target, sfmText) : 0;
+    if (count > 0) {
+      syncAllSubsystems(target, parser, scopeKey);
+    }
+    return count;
+  }
+
+  function queryConcordance(target, query, opts = {}) {
+    ensureConfig(target);
+    if (window.FlexDictionaryCore?.buildConcordance) {
+      return window.FlexDictionaryCore.buildConcordance(target, query, opts);
+    }
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return [];
+    const hits = [];
+    for (const pair of target.parallelCorpus || []) {
+      const toks = String(pair.l2 || '').match(/[\p{L}\p{M}\p{N}_’'ʼ-]+/gu) || [];
+      toks.forEach((tok, idx) => {
+        if (tok.toLowerCase().includes(q)) {
+          hits.push({
+            leftContext: toks.slice(Math.max(0, idx - 5), idx).join(' '),
+            keyword: tok,
+            rightContext: toks.slice(idx + 1, idx + 6).join(' '),
+            fullText: pair.l2,
+            sourceType: 'parallel',
+            title: pair.source || 'Parallel Corpus',
+            genre: 'parallel',
+            gloss: pair.gloss || '',
+            translation: pair.en || ''
+          });
+        }
+      });
+    }
+    return hits;
+  }
+
+  /**
+   * Synchronizes phonotactics, morphology, lexicon (preserving flexMeta),
+   * compiled HPSG constraints (grammatical, phonotactic, information-structural),
+   * syntaxDocuments, Word2Vec/mOWL context, and AiAgentBridge for a single language/conlang.
+   */
   function syncAllSubsystems(target, parser = null, scopeKey = '') {
     ensureConfig(target);
+    const flex = window.FlexDictionaryCore;
+    flex?.ensureTargetState?.(target);
     const langKey = resolveLanguageKey(target, parser);
+    const effectiveScope = scopeKey || parser?.mowlInfluence?.scopeKey || (target.id ? `lang:${target.id}` : `lang:${langKey}`);
     const cfg = target.grammarConfig;
 
-    if (parser) {
-      parser.languageCode = langKey;
-      parser.syntaxConfig = {
-        ...(parser.syntaxConfig || {}),
-        wordOrder: cfg.wordOrder || null,
-        syllableTemplate: cfg.syllableTemplate || null
-      };
-      if (scopeKey) {
-        parser.mowlInfluence = {
-          ...(parser.mowlInfluence || {}),
-          scopeKey
-        };
+    // Index existing lexicon entries by ID and lowercase form/lemma so flexMeta is preserved
+    const flexMetaById = new Map();
+    const flexMetaByForm = new Map();
+    for (const lx of target.lexicon || []) {
+      if (!lx) continue;
+      flex?.ensureEntryFlexMeta?.(lx);
+      if (lx.flexMeta) {
+        if (lx.id) flexMetaById.set(lx.id, lx.flexMeta);
+        const fKey = String(lx.form || lx.lemma || '').trim().toLowerCase();
+        if (fKey) flexMetaByForm.set(fKey, lx.flexMeta);
       }
     }
 
-    if (window.MowlCorpusStore && scopeKey) {
-      const corpus = window.MowlCorpusStore.getCorpus(scopeKey, { label: target.name || target.languageName || scopeKey });
+    let guardrailSummary = {
+      grammarCount: 0,
+      phonotacticsCount: 0,
+      infoStructureCount: 0,
+      totalActive: 0,
+      promptBlock: ''
+    };
+
+    if (parser) {
+      // 1. Ensure HPSG / VisualSyntaxStudio constraint buckets exist on parser
+      window.HpsgConstraintCompiler?.ensureCompilerBuckets?.(parser);
+      if (!Array.isArray(parser.hpsgAvmConstraints)) parser.hpsgAvmConstraints = [];
+      if (!Array.isArray(parser.phonotacticsConstraints)) parser.phonotacticsConstraints = [];
+      if (!Array.isArray(parser.infoStructConstraints)) parser.infoStructConstraints = [];
+      if (!Array.isArray(parser.fusionalTemplates)) parser.fusionalTemplates = [];
+      if (!Array.isArray(parser.syntaxDocuments)) parser.syntaxDocuments = [];
+
+      parser.languageCode = langKey;
+      parser.parserCode = target.parserCode || parser.parserCode || langKey;
+      parser.dictionaryConfig = target.dictionaryConfig;
+      parser.syntaxConfig = {
+        ...(parser.syntaxConfig || {}),
+        wordOrder: cfg.wordOrder || null,
+        syllableTemplate: cfg.syllableTemplate || null,
+        phonotacticsRules: cfg.phonotacticsRules || parser.syntaxConfig?.phonotacticsRules || ''
+      };
+      parser.mowlInfluence = {
+        ...(parser.mowlInfluence || {}),
+        scopeKey: effectiveScope
+      };
+
+      // 2. Sync syntaxDocuments bidirectionally between target and parser
+      if (target.syntaxDocuments.length && !parser.syntaxDocuments.length) {
+        parser.syntaxDocuments = JSON.parse(JSON.stringify(target.syntaxDocuments));
+      } else if (parser.syntaxDocuments.length) {
+        const byId = new Map(target.syntaxDocuments.map((d) => [d.id, d]));
+        for (const pd of parser.syntaxDocuments) {
+          if (pd?.id) byId.set(pd.id, JSON.parse(JSON.stringify(pd)));
+        }
+        target.syntaxDocuments = [...byId.values()];
+        parser.syntaxDocuments = JSON.parse(JSON.stringify(target.syntaxDocuments));
+      }
+
+      // 3. Sync target.lexicon -> parser.lexicon without dropping flexMeta on either side
+      const morphApi = window.ConlangMorphLexiconFst;
+      for (const lx of target.lexicon || []) {
+        if (!lx) continue;
+        if (!lx.flexMeta) {
+          lx.flexMeta = flexMetaById.get(lx.id) || flexMetaByForm.get(String(lx.form || lx.lemma || '').trim().toLowerCase()) || null;
+        }
+        if (morphApi?.addLexeme) {
+          morphApi.addLexeme(parser, lx);
+        }
+        const pEntry = (parser.lexicon || []).find(
+          (pe) => pe.id === lx.id || String(pe.lemma || '').toLowerCase() === String(lx.lemma || lx.form || '').toLowerCase()
+        );
+        if (pEntry) {
+          if (lx.flexMeta) pEntry.flexMeta = lx.flexMeta;
+          else if (pEntry.flexMeta) lx.flexMeta = pEntry.flexMeta;
+        }
+      }
+
+      // 4. Sync Word2Vec vectors into parser.embeddings (and seed fusional template forms)
+      if (target.word2vec?.vectors && Object.keys(target.word2vec.vectors).length) {
+        parser.embeddings = {
+          ...(parser.embeddings || {}),
+          vectors: { ...(parser.embeddings?.vectors || {}), ...target.word2vec.vectors }
+        };
+      }
+
+      // 5. Register updated parser in both ConlangParserCore and ConlangFstCgParser
+      const targetId = target.id || parser.conlangId || langKey;
+      window.ConlangParserCore?.setParserForConlang?.(targetId, parser);
+      window.ConlangFstCgParser?.setParserForConlang?.(targetId, parser);
+      target.parserState = parser;
+
+      // 6. Compute active HPSG guardrail summary for mOWL & AiAgentBridge
+      const gramCount = parser.hpsgAvmConstraints.filter((c) => c.enabled !== false).length;
+      const phonCount = parser.phonotacticsConstraints.filter((c) => c.enabled !== false).length;
+      const infoCount = parser.infoStructConstraints.filter((c) => c.enabled !== false).length;
+      guardrailSummary = {
+        grammarCount: gramCount,
+        phonotacticsCount: phonCount,
+        infoStructureCount: infoCount,
+        totalActive: gramCount + phonCount + infoCount,
+        promptBlock:
+          window.AiAgentBridge?.getGuardrailSummary?.(parser) ||
+          window.HpsgConstraintCompiler?.summarizeGuardrailsForPrompt?.(parser) ||
+          ''
+      };
+    }
+
+    // 7. Sync mOWL corpus metadata (including active HPSG guardrail counts)
+    if (window.MowlCorpusStore && effectiveScope) {
+      const corpus = window.MowlCorpusStore.getCorpus(effectiveScope, {
+        label: target.name || target.languageName || effectiveScope
+      });
       corpus.meta = {
         ...(corpus.meta || {}),
         langKey,
         wordOrder: cfg.wordOrder,
         syllableTemplate: cfg.syllableTemplate,
-        parserCode: target.parserCode || target.glottocodeOrIso || ''
+        parserCode: target.parserCode || target.glottocodeOrIso || '',
+        flexEntryCount: (target.lexicon || []).length,
+        flexInterlinearCount: (target.interlinearTexts || []).length,
+        syntaxDocumentsCount: (target.syntaxDocuments || []).length,
+        hpsgGuardrails: {
+          grammar: guardrailSummary.grammarCount,
+          phonotactics: guardrailSummary.phonotacticsCount,
+          infoStructure: guardrailSummary.infoStructureCount,
+          totalActive: guardrailSummary.totalActive
+        }
       };
     }
+
+    // 8. Refresh AiAgentBridge status & broadcast subsystem sync event
+    if (window.AiAgentBridge?.getStatusSummary) {
+      window.AiAgentBridge.getStatusSummary(effectiveScope, parser, target);
+    }
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(
+        new CustomEvent('languagestudio:synced', {
+          detail: {
+            langKey,
+            scopeKey: effectiveScope,
+            guardrails: guardrailSummary
+          }
+        })
+      );
+    }
+
     window.StudioStore?.commit?.();
+    return { langKey, scopeKey: effectiveScope, guardrails: guardrailSummary };
   }
 
   function renderConfigEditor(host, target, parser, scopeKey, onChanged) {
@@ -587,6 +804,11 @@ window.SharedLanguageStudioCore = (() => {
     importTextGridAsCorpus,
     trainWord2Vec,
     translateBidirectional,
+    exportLiftDictionary,
+    importLiftDictionary,
+    exportSfmDictionary,
+    importSfmDictionary,
+    queryConcordance,
     syncAllSubsystems,
     renderConfigEditor,
     renderCorporaAndTranslator

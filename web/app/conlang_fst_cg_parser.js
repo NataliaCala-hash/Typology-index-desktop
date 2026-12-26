@@ -2,15 +2,16 @@
 // Per-conlang Finite-State Transducer (FST) + Role and Reference Grammar (RRG)
 // + HPSG Attribute-Value Matrix (AVM) + Constraint Grammar (CG) Morphosyntactic Analyzer.
 //
-// Core capabilities:
-//   1) Isolated parser state per conlangId
+// Core capabilities & ConlangParserCore compatibility wrapper:
+//   1) Isolated parser state per conlangId, synchronized with ConlangParserCore
 //   2) Per-entry elementType ('pos' | 'affix' | 'clitic' | 'particle' | 'marker')
 //   3) Explicit distinction between Part of Speech (pos, e.g. PRON, N, V, ADJ) and
 //      RRG Syntactic Node (syntacticNode, e.g. NP, NUC, PP, PrCS, PoCS, MOD, OP) + Layer
 //      (NUCLEUS | CORE | CLAUSE | PERIPHERY | SLOT | OPERATOR)
 //   4) Conditional per-entry glossing (partOfSpeech, syntacticNode, grammaticalClass,
 //      person, number, numeralClassifier, alignmentOrCase) gated by conlang glossConstraints
-//   5) Merged HPSG AVM + RRG constraints AND RRG structural sequence patterns + small-corpus induction
+//   5) Merged HPSG AVM + RRG constraints, phonotacticsConstraints, infoStructConstraints,
+//      syntaxDocuments, fusionalTemplates, RRG structural sequence patterns & guardrailReport
 //   6) Conditioned allolex/variant object support (morphEnv, phonEnv, synEnv)
 
 window.ConlangFstCgParser = (() => {
@@ -55,26 +56,29 @@ window.ConlangFstCgParser = (() => {
 
   const parserRegistry = new Map();
 
-  function createEmptyAvm(typeName = 'sign', rows = []) {
+  function createEmptyAvm(typeName = 'sign', rows = [], tag = '') {
     return {
       type: typeName || 'sign',
-      tag: '',
+      tag: String(tag || ''),
       rows: (rows || []).map((r) => ({
         attr: String(r.attr || '').toUpperCase(),
         valType: r.valType || 'atom',
         value: r.value ?? '',
-        tag: r.tag || '',
-        subAvm: r.subAvm ? createEmptyAvm(r.subAvm.type, r.subAvm.rows) : null
+        tag: String(r.tag || ''),
+        subAvm: r.subAvm ? createEmptyAvm(r.subAvm.type, r.subAvm.rows, r.subAvm.tag) : null
       }))
     };
   }
 
   function cloneAvm(avm) {
     if (!avm) return createEmptyAvm('sign', []);
-    return createEmptyAvm(avm.type, avm.rows);
+    return createEmptyAvm(avm.type, avm.rows, avm.tag);
   }
 
   function flattenAvmPaths(avm, prefix = '', out = {}) {
+    if (window.ConlangParserCore?.flattenAvmPaths && !prefix) {
+      return window.ConlangParserCore.flattenAvmPaths(avm, prefix, out);
+    }
     if (!avm) return out;
     if (avm.tag) {
       out[prefix ? `${prefix}.__TAG__` : '__TAG__'] = {
@@ -91,10 +95,9 @@ window.ConlangFstCgParser = (() => {
       };
     }
     for (const r of avm.rows || []) {
-      const cleanAttr = String(r.attr || '')
-        .trim()
-        .toUpperCase()
-        .replace(/^(SYNSEM\||LOC\||LOCAL\||CAT\|)/, '');
+      const rawAttr = String(r.attr || '').trim().toUpperCase();
+      const keepNs = /^(NONLOCAL|INFO-STR|PHON)(\||$)/.test(rawAttr);
+      const cleanAttr = keepNs ? rawAttr : rawAttr.replace(/^(SYNSEM\||LOC\||LOCAL\||CAT\|)+/, '');
       const path = prefix ? `${prefix}|${cleanAttr}` : cleanAttr;
       const cleanTag = r.tag ? String(r.tag).replace(/^\[|\]$/g, '') : '';
 
@@ -194,10 +197,40 @@ window.ConlangFstCgParser = (() => {
     return String(text || '').match(/[\p{L}\p{M}\p{N}_’'ʼ-]+|[.,!?;:¿¡"“”'‘’()[\]{}…—–-]/gu) || [];
   }
 
+  function ensureExtendedBuckets(parser) {
+    if (!parser || typeof parser !== 'object') return parser;
+    if (!Array.isArray(parser.hpsgAvmConstraints)) parser.hpsgAvmConstraints = [];
+    if (!Array.isArray(parser.phonotacticsConstraints)) parser.phonotacticsConstraints = [];
+    if (!Array.isArray(parser.infoStructConstraints)) parser.infoStructConstraints = [];
+    if (!Array.isArray(parser.fusionalTemplates)) parser.fusionalTemplates = [];
+    if (!Array.isArray(parser.syntaxDocuments)) parser.syntaxDocuments = [];
+    if (!Array.isArray(parser.rrgPatterns)) parser.rrgPatterns = [];
+    if (!Array.isArray(parser.glossConstraints)) {
+      parser.glossConstraints = GLOSS_DIMENSIONS.map((dimension, idx) => ({
+        id: `gconst-${dimension}`,
+        dimension,
+        enabled: dimension !== 'syntacticNode',
+        applicableElementTypes: [],
+        applicablePos: [],
+        applicableSyntacticNodes: [],
+        requiredFeatureCode: null,
+        order: idx,
+        note: ''
+      }));
+    }
+    return parser;
+  }
+
   function createBlankParser(conlangMeta = {}) {
+    if (window.ConlangParserCore?.createBlankParser) {
+      return ensureExtendedBuckets(window.ConlangParserCore.createBlankParser(conlangMeta));
+    }
     const id = conlangMeta.id || conlangMeta.conlangId || `conlang-${Date.now()}`;
+    const langCode = String(conlangMeta.languageCode || conlangMeta.parserCode || id).toLowerCase();
     return {
       conlangId: id,
+      languageCode: langCode,
+      parserCode: conlangMeta.parserCode || langCode,
       name: conlangMeta.name || 'Untitled Conlang',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -208,6 +241,10 @@ window.ConlangFstCgParser = (() => {
       features: [],
       cgConstraints: [],
       hpsgAvmConstraints: [],
+      phonotacticsConstraints: [],
+      infoStructConstraints: [],
+      fusionalTemplates: [],
+      syntaxDocuments: [],
       rrgPatterns: [],
       glossConstraints: GLOSS_DIMENSIONS.map((dimension, idx) => ({
         id: `gconst-${dimension}`,
@@ -223,6 +260,8 @@ window.ConlangFstCgParser = (() => {
       syntaxConfig: {
         wordOrder: null,
         headMarking: null,
+        syllableTemplate: null,
+        phonotacticsRules: '',
         clauseSlots: []
       },
       corpusTexts: [],
@@ -239,37 +278,52 @@ window.ConlangFstCgParser = (() => {
 
   function getParserForConlang(conlangId, conlangMeta = {}) {
     const id = String(conlangId || conlangMeta.id || 'default-conlang');
+    // Share the exact same parser instance with ConlangParserCore when available
+    if (window.ConlangParserCore?.getParserForConlang) {
+      const coreParser = ensureExtendedBuckets(window.ConlangParserCore.getParserForConlang(id, conlangMeta));
+      parserRegistry.set(id, coreParser);
+      return coreParser;
+    }
     if (!parserRegistry.has(id)) {
       parserRegistry.set(id, createBlankParser({ ...conlangMeta, id }));
     } else if (conlangMeta.name) {
       parserRegistry.get(id).name = conlangMeta.name;
     }
-    return parserRegistry.get(id);
+    return ensureExtendedBuckets(parserRegistry.get(id));
   }
 
   function setParserForConlang(conlangId, parserInstance) {
     const id = String(conlangId || parserInstance?.conlangId || 'default-conlang');
+    ensureExtendedBuckets(parserInstance);
     parserInstance.conlangId = id;
-    if (!Array.isArray(parserInstance.rrgPatterns)) parserInstance.rrgPatterns = [];
-    if (!Array.isArray(parserInstance.glossConstraints)) {
-      parserInstance.glossConstraints = createBlankParser({ id }).glossConstraints;
+
+    if (window.ConlangParserCore?.setParserForConlang) {
+      const merged = ensureExtendedBuckets(window.ConlangParserCore.setParserForConlang(id, parserInstance));
+      parserRegistry.set(id, merged);
+      return merged;
     }
+
     parserRegistry.set(id, parserInstance);
     return parserInstance;
   }
 
   function deleteParserForConlang(conlangId) {
-    return parserRegistry.delete(String(conlangId));
+    const id = String(conlangId);
+    window.ConlangParserCore?.deleteParserForConlang?.(id);
+    return parserRegistry.delete(id);
   }
 
   function listConlangParsers() {
     return Array.from(parserRegistry.entries()).map(([conlangId, p]) => ({
       conlangId,
       name: p.name,
-      lexiconCount: p.lexicon.length,
-      hpsgConstraintCount: p.hpsgAvmConstraints.length,
+      lexiconCount: (p.lexicon || []).length,
+      hpsgConstraintCount: (p.hpsgAvmConstraints || []).length,
+      phonotacticsConstraintCount: (p.phonotacticsConstraints || []).length,
+      infoStructConstraintCount: (p.infoStructConstraints || []).length,
+      syntaxDocumentCount: (p.syntaxDocuments || []).length,
       rrgPatternCount: (p.rrgPatterns || []).length,
-      corpusTextsCount: p.corpusTexts.length,
+      corpusTextsCount: (p.corpusTexts || []).length,
       updatedAt: p.updatedAt
     }));
   }
@@ -370,15 +424,17 @@ window.ConlangFstCgParser = (() => {
       syntacticNodeFilter: entry.syntacticNodeFilter ? String(entry.syntacticNodeFilter).toUpperCase() : null,
       gloss: String(entry.gloss || cleanForm).trim(),
       glossSpec,
+      fusionalFeatures: Array.isArray(entry.fusionalFeatures) ? entry.fusionalFeatures : [],
       tags: Array.isArray(entry.tags)
         ? entry.tags.map((t) => String(t).trim()).filter(Boolean)
         : String(entry.tags || '')
             .split(/[+,\s]+/)
             .map((t) => t.trim())
             .filter(Boolean),
-      avm: entry.avm ? createEmptyAvm(entry.avm.type || elementType, entry.avm.rows || []) : null,
+      avm: entry.avm ? createEmptyAvm(entry.avm.type || elementType, entry.avm.rows || [], entry.avm.tag || '') : null,
       features: entry.features && typeof entry.features === 'object' ? { ...entry.features } : {},
       variants,
+      flexMeta: entry.flexMeta || null,
       priority: Number.isFinite(entry.priority) ? entry.priority : 1
     };
 
@@ -589,6 +645,7 @@ window.ConlangFstCgParser = (() => {
   }
 
   function addHpsgAvmConstraint(parser, spec = {}) {
+    ensureExtendedBuckets(parser);
     const rawEl = String(spec.elementType || 'any').trim().toLowerCase();
     const elementType = rawEl === 'any' || rawEl === '*' ? 'any' : inferElementType({ elementType: rawEl });
 
@@ -603,7 +660,7 @@ window.ConlangFstCgParser = (() => {
       attachment: spec.attachment ? String(spec.attachment).trim().toLowerCase() : null,
       scope: spec.scope || 'CORE',
       operator: String(spec.operator || 'REQUIRE').toUpperCase(),
-      avm: spec.avm ? createEmptyAvm(spec.avm.type || elementType, spec.avm.rows || []) : createEmptyAvm(elementType, []),
+      avm: spec.avm ? createEmptyAvm(spec.avm.type || elementType, spec.avm.rows || [], spec.avm.tag || '') : createEmptyAvm(elementType, []),
       requiresElementType: spec.requiresElementType ? String(spec.requiresElementType).toLowerCase() : null,
       forbidsElementType: spec.forbidsElementType ? String(spec.forbidsElementType).toLowerCase() : null,
       requiresPos: spec.requiresPos ? String(spec.requiresPos).toUpperCase() : null,
@@ -624,6 +681,63 @@ window.ConlangFstCgParser = (() => {
     else parser.hpsgAvmConstraints.push(norm);
     parser.updatedAt = new Date().toISOString();
     return norm;
+  }
+
+  function addPhonotacticsConstraint(parser, spec = {}) {
+    ensureExtendedBuckets(parser);
+    const norm = {
+      id: spec.id || `phon-c-${parser.phonotacticsConstraints.length + 1}`,
+      sourceDocId: spec.sourceDocId || null,
+      name: spec.name || `Phonotactic Constraint ${parser.phonotacticsConstraints.length + 1}`,
+      operator: String(spec.operator || 'REQUIRE').toUpperCase(),
+      syllableTemplate: spec.syllableTemplate || null,
+      onsetConstraint: spec.onsetConstraint || null,
+      codaConstraint: spec.codaConstraint || null,
+      harmonyRule: spec.harmonyRule || null,
+      pattern: spec.pattern || null,
+      weight: Number.isFinite(spec.weight) ? spec.weight : 2,
+      enabled: spec.enabled !== false,
+      repairHint: spec.repairHint || ''
+    };
+    const idx = parser.phonotacticsConstraints.findIndex((c) => c.id === norm.id);
+    if (idx >= 0) parser.phonotacticsConstraints[idx] = norm;
+    else parser.phonotacticsConstraints.push(norm);
+    parser.updatedAt = new Date().toISOString();
+    return norm;
+  }
+
+  function addInfoStructConstraint(parser, spec = {}) {
+    ensureExtendedBuckets(parser);
+    const norm = {
+      id: spec.id || `info-c-${parser.infoStructConstraints.length + 1}`,
+      sourceDocId: spec.sourceDocId || null,
+      name: spec.name || `Info-Structure Constraint ${parser.infoStructConstraints.length + 1}`,
+      operator: String(spec.operator || 'REQUIRE').toUpperCase(),
+      role: String(spec.role || 'FOCUS').toUpperCase(),
+      position: spec.position || null,
+      requiresSlashBinding: Boolean(spec.requiresSlashBinding),
+      requiredProsody: spec.requiredProsody || null,
+      targetPos: spec.targetPos || null,
+      weight: Number.isFinite(spec.weight) ? spec.weight : 2,
+      enabled: spec.enabled !== false,
+      repairHint: spec.repairHint || ''
+    };
+    const idx = parser.infoStructConstraints.findIndex((c) => c.id === norm.id);
+    if (idx >= 0) parser.infoStructConstraints[idx] = norm;
+    else parser.infoStructConstraints.push(norm);
+    parser.updatedAt = new Date().toISOString();
+    return norm;
+  }
+
+  function upsertSyntaxDocument(parser, doc) {
+    ensureExtendedBuckets(parser);
+    if (!doc || typeof doc !== 'object') return null;
+    const copy = JSON.parse(JSON.stringify(doc));
+    const idx = parser.syntaxDocuments.findIndex((d) => d.id === copy.id);
+    if (idx >= 0) parser.syntaxDocuments[idx] = copy;
+    else parser.syntaxDocuments.unshift(copy);
+    parser.updatedAt = new Date().toISOString();
+    return copy;
   }
 
   function addRrgPattern(parser, pat = {}) {
@@ -1427,13 +1541,32 @@ window.ConlangFstCgParser = (() => {
     };
   }
 
-  function parseAndGloss(parserOrConlangId, inputText) {
-    const parser =
+  function parseAndGloss(parserOrConlangId, inputText, opts = {}) {
+    const parser = ensureExtendedBuckets(
       typeof parserOrConlangId === 'string'
         ? getParserForConlang(parserOrConlangId)
-        : parserOrConlangId;
+        : parserOrConlangId
+    );
 
     const raw = String(inputText || '').trim();
+
+    // If ConlangParserCore is loaded, delegate to parseMultilevel so legacy callers
+    // automatically receive guardrailReport, syntaxTreesByFormalism, phonotactics,
+    // and info-structure checks while preserving all legacy fields.
+    if (window.ConlangParserCore?.parseMultilevel && !opts.forceLegacy) {
+      const coreRes = window.ConlangParserCore.parseMultilevel(parser, raw, opts);
+      return {
+        ...coreRes,
+        activeFeaturesCount: (parser.features || []).length,
+        activeHpsgConstraintsCount: (parser.hpsgAvmConstraints || []).filter((c) => c.enabled !== false).length,
+        activePhonotacticsConstraintsCount: (parser.phonotacticsConstraints || []).filter((c) => c.enabled !== false).length,
+        activeInfoStructConstraintsCount: (parser.infoStructConstraints || []).filter((c) => c.enabled !== false).length,
+        syntaxDocumentsCount: (parser.syntaxDocuments || []).length,
+        activeRrgPatternsCount: (parser.rrgPatterns || []).filter((p) => p.enabled !== false).length,
+        corpusTokensSeen: parser.corpusStats?.totalTokens || 0
+      };
+    }
+
     const rawTokens = tokenizeText(raw);
 
     const tokenReadingLists = rawTokens.map((tok) => {
@@ -1463,7 +1596,8 @@ window.ConlangFstCgParser = (() => {
 
     const disambiguated = disambiguateSentence(tokenReadingLists, parser);
 
-    const tokens = disambiguated.map(({ selected, alternatives }) => ({
+    const tokens = disambiguated.map(({ selected, alternatives }, idx) => ({
+      index: idx,
       surface: selected.surface,
       normalized: selected.normalized,
       lemma: selected.lemma,
@@ -1504,8 +1638,7 @@ window.ConlangFstCgParser = (() => {
       .trim();
 
     const syntaxTree = buildRrgSyntacticTree(raw, tokens, parser);
-
-    return {
+    const baseResult = {
       conlangId: parser.conlangId,
       conlang: parser.name,
       input: raw,
@@ -1513,10 +1646,34 @@ window.ConlangFstCgParser = (() => {
       glossLine,
       syntaxTree,
       tokens,
-      activeFeaturesCount: parser.features.length,
-      activeHpsgConstraintsCount: parser.hpsgAvmConstraints.filter((c) => c.enabled !== false).length,
+      activeFeaturesCount: (parser.features || []).length,
+      activeHpsgConstraintsCount: (parser.hpsgAvmConstraints || []).filter((c) => c.enabled !== false).length,
+      activePhonotacticsConstraintsCount: (parser.phonotacticsConstraints || []).filter((c) => c.enabled !== false).length,
+      activeInfoStructConstraintsCount: (parser.infoStructConstraints || []).filter((c) => c.enabled !== false).length,
+      syntaxDocumentsCount: (parser.syntaxDocuments || []).length,
       activeRrgPatternsCount: (parser.rrgPatterns || []).filter((p) => p.enabled !== false).length,
-      corpusTokensSeen: parser.corpusStats.totalTokens
+      corpusTokensSeen: parser.corpusStats?.totalTokens || 0
+    };
+
+    const guardrailReport = window.HpsgConstraintCompiler?.validateParseAgainstGuardrails
+      ? window.HpsgConstraintCompiler.validateParseAgainstGuardrails(parser, baseResult)
+      : {
+          passed: true,
+          activeCounts: {
+            grammar: baseResult.activeHpsgConstraintsCount,
+            phonotactics: baseResult.activePhonotacticsConstraintsCount,
+            infoStructure: baseResult.activeInfoStructConstraintsCount,
+            total:
+              baseResult.activeHpsgConstraintsCount +
+              baseResult.activePhonotacticsConstraintsCount +
+              baseResult.activeInfoStructConstraintsCount
+          },
+          violations: []
+        };
+
+    return {
+      ...baseResult,
+      guardrailReport
     };
   }
 
@@ -1539,6 +1696,18 @@ window.ConlangFstCgParser = (() => {
     }
     if (Array.isArray(spec.hpsgAvmConstraints)) {
       for (const hc of spec.hpsgAvmConstraints) addHpsgAvmConstraint(p, hc);
+    }
+    if (Array.isArray(spec.phonotacticsConstraints)) {
+      for (const pc of spec.phonotacticsConstraints) addPhonotacticsConstraint(p, pc);
+    }
+    if (Array.isArray(spec.infoStructConstraints)) {
+      for (const ic of spec.infoStructConstraints) addInfoStructConstraint(p, ic);
+    }
+    if (Array.isArray(spec.fusionalTemplates)) {
+      p.fusionalTemplates = [...spec.fusionalTemplates];
+    }
+    if (Array.isArray(spec.syntaxDocuments)) {
+      for (const sd of spec.syntaxDocuments) upsertSyntaxDocument(p, sd);
     }
     if (Array.isArray(spec.rrgPatterns)) {
       for (const rp of spec.rrgPatterns) addRrgPattern(p, rp);
@@ -1570,6 +1739,9 @@ window.ConlangFstCgParser = (() => {
     addGlossConstraint,
     buildConditionalEntryGloss,
     addHpsgAvmConstraint,
+    addPhonotacticsConstraint,
+    addInfoStructConstraint,
+    upsertSyntaxDocument,
     addRrgPattern,
     addConlangFeature,
     addConlangFeatures,

@@ -1,8 +1,11 @@
 // web/app/conlang_lexicon_ui.js
 // Dedicated Conlang Lexicon UI with Definitions, Inline Variant Editor (Electron-safe),
 // Conditioned Allolex / Variant Environments (morphological, phonological, syntactic),
-// Dropdown Parser Descriptors (Element Type, Attachment, POS vs. RRG Node/Layer/Macrorole,
-// Grammatical Class, Gloss Specs, HPSG AVM) AND direct mOWL Ontological Class/Property bindings.
+// Fusional Feature Bundle (portmanteau) tag input, Quick "Open HPSG AVM in Visual Syntax Creator"
+// synchronization per lexeme, Collapsible FLEx Metadata Fields (senses, reversals, stem names,
+// etymology, CV, media, custom fields), Bulk Edit trigger, Dropdown Parser Descriptors
+// (Element Type, Attachment, POS vs. RRG Node/Layer/Macrorole, Grammatical Class, Gloss Specs,
+// HPSG AVM) AND direct mOWL Ontological Class/Property bindings.
 
 window.ConlangLexiconUI = (() => {
   const PARSER_OPTIONS = {
@@ -256,6 +259,8 @@ window.ConlangLexiconUI = (() => {
 
   let searchQuery = '';
   let addingVarIdx = null; // Inline conditioned variant editor state (Electron-safe)
+  let flexDrawerOpen = false; // Collapsible FLEx metadata drawer state
+  let expandedRowIdx = null; // Per-entry collapsible FLEx details row
 
   function escapeHtml(str) {
     return String(str ?? '')
@@ -272,6 +277,22 @@ window.ConlangLexiconUI = (() => {
           `<option value="${escapeHtml(val)}" ${String(val) === String(selectedVal) ? 'selected' : ''}>${escapeHtml(lbl)}</option>`
       )
       .join('');
+  }
+
+  function parseFusionalBundle(raw) {
+    if (window.ConlangMorphLexiconFst?.normalizeFusionalFeatures) {
+      return window.ConlangMorphLexiconFst.normalizeFusionalFeatures(raw);
+    }
+    const list = Array.isArray(raw) ? raw : String(raw || '').split(/[.,;\s+]+/);
+    const seen = new Set();
+    const out = [];
+    for (const item of list) {
+      const clean = String(item || '').trim().toUpperCase();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      out.push(clean);
+    }
+    return out;
   }
 
   function getOwlDropdownHtml(type, selectedVal = '') {
@@ -347,9 +368,131 @@ window.ConlangLexiconUI = (() => {
       .join(' • ');
   }
 
+  function ensureFlexMetaSafe(cl, entry) {
+    if (window.FlexDictionaryCore?.ensureEntryFlexMeta) {
+      return window.FlexDictionaryCore.ensureEntryFlexMeta(entry);
+    }
+    if (!entry.flexMeta || typeof entry.flexMeta !== 'object') {
+      entry.flexMeta = {
+        senses: [{
+          id: `sns-${entry.id || Date.now()}`,
+          senseNumber: 1,
+          gloss: entry.gloss || '',
+          definition: entry.definition || '',
+          pos: entry.pos || 'LEX',
+          semanticDomains: [],
+          reversals: entry.gloss ? [{ lang: 'en', form: entry.gloss }] : [],
+          examples: []
+        }],
+        stemNames: [],
+        etymology: { protoForm: '', sourceLang: '', cognateSet: '', notes: '' },
+        cvPattern: '',
+        mediaRefs: [],
+        customFields: []
+      };
+    }
+    return entry.flexMeta;
+  }
+
+  function buildLexemeHpsgDoc(cl, entry, scopeKey) {
+    const S = window.VisualSyntaxSchema;
+    if (!S || !entry) return null;
+    const avm = entry.avm
+      ? S.createAvm(entry.avm.type || 'word', entry.avm.rows || [], entry.avm.tag || '')
+      : S.createAvm('word', [
+          { attr: 'POS', valType: 'atom', value: String(entry.pos || 'lex').toLowerCase() },
+          { attr: 'HEAD', valType: 'atom', value: String(entry.pos || 'lex').toLowerCase() }
+        ]);
+    const fusional = S.createFusionalMorphology({
+      surface: entry.form,
+      ipa: entry.ipa || '',
+      morphemes: [entry.form],
+      fusionalFeatures: parseFusionalBundle(entry.fusionalFeatures),
+      gloss: entry.gloss || entry.form,
+      translation: entry.definition || entry.gloss || '',
+      stemName: entry.flexMeta?.stemNames?.[0]?.name || '',
+      lexemeId: entry.id
+    });
+    const node = S.createNode({
+      id: `lx-avm-${entry.id}`,
+      label: `${entry.pos || 'LEX'}: ${entry.form}`,
+      word: entry.form,
+      hpsgRole: 'Head-Dtr',
+      avm,
+      fusionalMorphology: fusional
+    });
+    return S.createDocument({
+      id: `sdoc-lx-${entry.id}`,
+      title: `Lexical AVM: ${entry.form} (${entry.pos || 'LEX'})`,
+      formalism: 'hpsg',
+      scopeKey,
+      languageCode: cl?.parserCode || cl?.id || '',
+      rootId: node.id,
+      nodes: [node],
+      edges: [],
+      fusionalMorphology: [fusional],
+      constraintMeta: S.createConstraintMeta({
+        isConstraint: false,
+        domain: 'grammar',
+        name: `Lexical Entry: ${entry.form}`,
+        targetPos: entry.pos || null,
+        requiredFeatures: parseFusionalBundle(entry.fusionalFeatures)
+      })
+    });
+  }
+
+  function openLexemeInVisualSyntax(cl, entry, scopeKey, callbacks, rerender) {
+    const doc = buildLexemeHpsgDoc(cl, entry, scopeKey);
+    if (!doc) return;
+
+    const parser = callbacks.ensureParser
+      ? callbacks.ensureParser(cl)
+      : window.ConlangFstCgParser?.getParserForConlang?.(cl.id, { name: cl.name });
+
+    const syncBackFromDoc = (savedDoc) => {
+      const rootNode = (savedDoc?.nodes || []).find((n) => n.id === savedDoc.rootId) || savedDoc?.nodes?.[0];
+      if (!rootNode) return;
+      if (rootNode.avm) entry.avm = JSON.parse(JSON.stringify(rootNode.avm));
+      if (rootNode.fusionalMorphology) {
+        entry.fusionalFeatures = parseFusionalBundle(rootNode.fusionalMorphology.fusionalFeatures);
+        if (rootNode.fusionalMorphology.gloss) entry.gloss = rootNode.fusionalMorphology.gloss;
+      }
+      if (parser && window.ConlangFstCgParser) {
+        window.ConlangFstCgParser.addLexiconEntry(parser, entry);
+        callbacks.persistParser?.(cl, parser);
+      } else if (parser && window.ConlangMorphLexiconFst?.addLexeme) {
+        window.ConlangMorphLexiconFst.addLexeme(parser, entry);
+        callbacks.persistParser?.(cl, parser);
+      }
+      window.StudioStore?.saveNow?.();
+      callbacks.onLexiconChanged?.();
+      rerender();
+    };
+
+    if (callbacks.onOpenVisualSyntax) {
+      callbacks.onOpenVisualSyntax(doc, { lexeme: entry, onSave: syncBackFromDoc });
+    } else if (window.VisualSyntaxStudio?.openModal) {
+      window.VisualSyntaxStudio.openModal({
+        workspaceType: 'conlang',
+        scopeKey,
+        targetObject: cl,
+        parser,
+        initialDoc: doc,
+        onSave: syncBackFromDoc,
+        onConstraintCompiled: () => {
+          callbacks.persistParser?.(cl, parser);
+          window.StudioStore?.saveNow?.();
+        }
+      });
+    }
+  }
+
   function render(body, cl, callbacks = {}) {
     if (!body || !cl) return;
     if (!Array.isArray(cl.lexicon)) cl.lexicon = [];
+
+    const flexCore = window.FlexDictionaryCore;
+    flexCore?.ensureTargetState?.(cl);
 
     const scopeKey = window.MowlCorpusStore?.makeScopeKey?.('conlang', cl.id) || `conlang:${cl.id}`;
     const q = searchQuery.trim().toLowerCase();
@@ -363,15 +506,23 @@ window.ConlangLexiconUI = (() => {
             return `${nv.form} ${nv.morphEnv} ${nv.phonEnv} ${nv.synEnv} ${nv.notes}`;
           })
           .join(' ');
-        const hay = `${w.form || ''} ${w.ipa || ''} ${varText} ${w.pos || ''} ${w.gloss || ''} ${w.definition || ''} ${w.ontoClass || ''}`.toLowerCase();
+        const fm = w.flexMeta || {};
+        const revText = (fm.senses || []).flatMap((s) => (s.reversals || []).map((r) => r.form)).join(' ');
+        const stemText = (fm.stemNames || []).map((s) => `${s.name} ${s.stemForm}`).join(' ');
+        const fusText = parseFusionalBundle(w.fusionalFeatures).join('.');
+        const hay = `${w.form || ''} ${w.ipa || ''} ${varText} ${revText} ${stemText} ${fusText} ${w.pos || ''} ${w.gloss || ''} ${w.definition || ''} ${w.ontoClass || ''}`.toLowerCase();
         return hay.includes(q);
       });
 
     body.innerHTML = `
       <div class="card">
-        <div class="row" style="justify-content:space-between;margin-bottom:8px;">
-          <h3 style="margin:0;">${escapeHtml(cl.name)} Lexicon — Lexeme, Variants, Definition, Parser Descriptors & mOWL Binding</h3>
-          <span class="pill">${cl.lexicon.length} Entries</span>
+        <div class="row" style="justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
+          <h3 style="margin:0;">${escapeHtml(cl.name)} Lexicon — Lexeme, Variants, Fusional Features, Parser Descriptors & mOWL Binding</h3>
+          <div class="row" style="gap:6px;flex-wrap:wrap;">
+            <span class="pill">${cl.lexicon.length} Entries</span>
+            <button type="button" class="btn secondary" id="lx-flex-toggle" style="padding:3px 9px;font-size:11px;">${flexDrawerOpen ? '▾ Hide FLEx Fields' : '▸ FLEx Fields (Sense/Rev/Stem/Etym/CV/Media)'}</button>
+            <button type="button" class="btn ghost" id="lx-bulk-edit-btn" style="padding:3px 9px;font-size:11px;">🗂️ Bulk Edit</button>
+          </div>
         </div>
 
         <!-- Row 1: Core Lexeme Form, IPA, Variants, Short Gloss -->
@@ -382,9 +533,10 @@ window.ConlangLexiconUI = (() => {
           <input id="lx-gloss" placeholder="Short Gloss for Parser (e.g. see, ERG) *" style="flex:1;min-width:155px;" />
         </div>
 
-        <!-- Row 2: Full Definition -->
+        <!-- Row 2: Full Definition + Fusional Feature Bundle -->
         <div class="row" style="margin-bottom:7px;gap:6px;">
-          <input id="lx-definition" placeholder="Full Dictionary Definition / Usage Notes (optional)" style="flex:1;" />
+          <input id="lx-definition" placeholder="Full Dictionary Definition / Usage Notes (optional)" style="flex:1.3;" />
+          <input id="lx-fusional" class="mono" placeholder="Fusional Feature Bundle (e.g. 1SG.ERG.PST)" style="flex:0.85;min-width:210px;" />
         </div>
 
         <!-- Row 3: Element Type, Attachment, POS, RRG Node, RRG Layer, Macrorole -->
@@ -414,6 +566,31 @@ window.ConlangLexiconUI = (() => {
           <select id="lx-avm-val" class="mono">${renderOptions(PARSER_OPTIONS.avmValues, '')}</select>
         </div>
 
+        <!-- Collapsible FLEx Metadata Drawer (Senses, Reversals, Stem Names, Etymology, CV, Media, Custom Field) -->
+        ${
+          flexDrawerOpen
+            ? `<div class="card" style="padding:9px 11px;margin-bottom:8px;background:var(--table-bg);border-left:3px solid #0284c7;">
+                <div style="font-size:11.5px;font-weight:700;margin-bottom:6px;">📖 FLEx Entry Metadata (Applied on + Add)</div>
+                <div class="row" style="gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+                  <input id="lx-flex-rev" placeholder="Reversal headword(s) (e.g. walk, stroll)" style="flex:1;min-width:160px;" />
+                  <input id="lx-flex-semdom" placeholder="Semantic Domain (e.g. 7. Physical Actions)" style="flex:1;min-width:160px;" />
+                  <input id="lx-flex-cv" class="mono" placeholder="CV Pattern (auto if blank)" style="width:140px;" />
+                </div>
+                <div class="row" style="gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+                  <input id="lx-flex-stem-name" placeholder="Stem Name (e.g. Irrealis)" style="width:145px;" />
+                  <input id="lx-flex-stem-form" placeholder="Stem Allomorph Form" style="width:145px;" />
+                  <input id="lx-flex-stem-feats" class="mono" placeholder="Stem Feats (IRR,SG)" style="width:130px;" />
+                  <input id="lx-flex-ety-src" placeholder="Etym Source/Proto" style="flex:1;min-width:130px;" />
+                </div>
+                <div class="row" style="gap:6px;flex-wrap:wrap;">
+                  <input id="lx-flex-media" placeholder="Media Ref (audio/image path or label)" style="flex:1.2;min-width:160px;" />
+                  <input id="lx-flex-cf-key" placeholder="Custom Field Key" style="width:135px;" />
+                  <input id="lx-flex-cf-val" placeholder="Custom Field Value" style="width:155px;" />
+                </div>
+              </div>`
+            : ''
+        }
+
         <!-- Row 6: mOWL Ontological Binding + Add Button -->
         <div class="row" style="margin-bottom:12px;gap:6px;padding-top:6px;border-top:1px solid var(--td-border);">
           <select id="lx-onto-cls" style="flex:1.2;max-width:300px;">${getOwlDropdownHtml('class', '')}</select>
@@ -423,7 +600,7 @@ window.ConlangLexiconUI = (() => {
 
         <!-- Filter Bar -->
         <div class="row" style="margin-bottom:8px;">
-          <input id="lx-search" value="${escapeHtml(searchQuery)}" placeholder="Filter lexicon by form, variant, environment, POS, gloss, definition, or OWL class..." style="flex:1;" />
+          <input id="lx-search" value="${escapeHtml(searchQuery)}" placeholder="Filter lexicon by form, variant, fusional features, reversal, stem, POS, gloss, definition, or OWL class..." style="flex:1;" />
         </div>
 
         <table>
@@ -432,7 +609,7 @@ window.ConlangLexiconUI = (() => {
               <th>Form & Conditioned Variants</th>
               <th>ElType / Attach</th>
               <th>POS & RRG Node</th>
-              <th>Gloss Specs & mOWL</th>
+              <th>Gloss Specs, Fusional & mOWL</th>
               <th>Gloss & Definition</th>
               <th>Action</th>
             </tr>
@@ -444,6 +621,8 @@ window.ConlangLexiconUI = (() => {
                 const rrgNode = w.rrg?.syntacticNode || w.syntacticNode || 'Auto';
                 const rrgLayer = w.rrg?.rrgLayer || w.rrgLayer || '';
                 const variantsList = Array.isArray(w.variants) ? w.variants : [];
+                const fusFeats = parseFusionalBundle(w.fusionalFeatures);
+                const fm = ensureFlexMetaSafe(cl, w);
                 const extraParts = [
                   gs.grammaticalClass ? `CLS:${gs.grammaticalClass}` : '',
                   gs.person ? `PER:${gs.person}` : '',
@@ -452,11 +631,14 @@ window.ConlangLexiconUI = (() => {
                   gs.alignmentOrCase ? `CASE:${gs.alignmentOrCase}` : ''
                 ].filter(Boolean);
                 const isAddingVarHere = addingVarIdx === origIdx;
+                const isExpandedHere = expandedRowIdx === origIdx;
+                const revList = (fm.senses || []).flatMap((s) => (s.reversals || []).map((r) => r.form)).filter(Boolean);
                 return `
                   <tr>
                     <td>
                       <strong>${escapeHtml(w.form)}</strong>
                       ${w.ipa ? `<span class="mono" style="font-size:11px;color:var(--muted);"> ${escapeHtml(w.ipa)}</span>` : ''}
+                      ${fm.cvPattern ? `<span class="mono" style="font-size:10.5px;color:var(--muted);"> (${escapeHtml(fm.cvPattern)})</span>` : ''}
                       ${
                         variantsList.length
                           ? `<div style="margin-top:3px;font-size:11px;color:var(--muted);">Vars: ${variantsList
@@ -482,6 +664,16 @@ window.ConlangLexiconUI = (() => {
                             </div>`
                           : ''
                       }
+                      ${
+                        isExpandedHere
+                          ? `<div style="margin-top:6px;padding:6px 8px;background:var(--table-bg);border-left:2px solid #0284c7;font-size:11px;line-height:1.45;">
+                              <div><strong>Senses:</strong> ${(fm.senses || []).length} • <strong>Reversals:</strong> ${escapeHtml(revList.join(', ') || '—')}</div>
+                              <div><strong>Stem Names:</strong> ${escapeHtml((fm.stemNames || []).map((s) => `${s.name}=${s.stemForm}`).join(', ') || '—')}</div>
+                              <div><strong>Etymology:</strong> ${escapeHtml(fm.etymology?.protoForm || fm.etymology?.sourceLang || '—')}</div>
+                              <div><strong>Media:</strong> ${escapeHtml((fm.mediaRefs || []).map((m) => m.label || m.path).join(', ') || '—')} • <strong>Custom:</strong> ${escapeHtml((fm.customFields || []).map((c) => `${c.key}:${c.value}`).join(', ') || '—')}</div>
+                            </div>`
+                          : ''
+                      }
                     </td>
                     <td>
                       <span class="pill">${escapeHtml((w.elementType || 'pos').toUpperCase())}</span>
@@ -493,6 +685,7 @@ window.ConlangLexiconUI = (() => {
                     </td>
                     <td class="mono" style="font-size:11px;">
                       <div>${escapeHtml(extraParts.join(' • ') || '—')}</div>
+                      ${fusFeats.length ? `<div style="margin-top:2px;"><span class="pill" style="font-size:10px;background:#ccfbf1;color:#115e59;">🧬 ${escapeHtml(fusFeats.join('.'))}</span></div>` : ''}
                       ${w.ontoClass ? `<div style="margin-top:2px;"><span class="pill" style="font-size:10px;">🧠 ${escapeHtml(w.ontoClass)}</span></div>` : ''}
                       ${w.ontoProperty ? `<div style="margin-top:2px;"><span class="pill" style="font-size:10px;">🔗 ${escapeHtml(w.ontoProperty)}</span></div>` : ''}
                     </td>
@@ -501,7 +694,9 @@ window.ConlangLexiconUI = (() => {
                       ${w.definition ? `<div style="font-size:12px;color:var(--muted);margin-top:2px;">${escapeHtml(w.definition)}</div>` : ''}
                     </td>
                     <td>
-                      <div class="row" style="gap:4px;">
+                      <div class="row" style="gap:4px;flex-wrap:wrap;">
+                        <button type="button" class="btn ghost lx-open-avm" data-i="${origIdx}" title="Open HPSG AVM in Visual Syntax Creator" style="padding:2px 6px;font-size:10.5px;">🌳 AVM</button>
+                        <button type="button" class="btn ghost lx-flex-row" data-i="${origIdx}" style="padding:2px 6px;font-size:10.5px;">FLEx</button>
                         <button type="button" class="btn ghost lx-add-var" data-i="${origIdx}" style="padding:2px 6px;font-size:10.5px;">+ Var</button>
                         <button type="button" class="btn danger lx-del" data-i="${origIdx}" style="padding:2px 7px;font-size:10.5px;">Del</button>
                       </div>
@@ -524,6 +719,20 @@ window.ConlangLexiconUI = (() => {
       else if (elTypeSel.value === 'marker') posSel.value = 'MRK';
     };
 
+    body.querySelector('#lx-flex-toggle').onclick = () => {
+      flexDrawerOpen = !flexDrawerOpen;
+      render(body, cl, callbacks);
+    };
+
+    body.querySelector('#lx-bulk-edit-btn').onclick = () => {
+      if (callbacks.onOpenBulkEdit) callbacks.onOpenBulkEdit();
+      else if (window.FlexDictionaryUI?.render) {
+        const host = document.createElement('div');
+        body.appendChild(host);
+        window.FlexDictionaryUI.render(host, cl, callbacks);
+      }
+    };
+
     body.querySelector('#lx-search').oninput = (e) => {
       searchQuery = e.target.value;
       render(body, cl, callbacks);
@@ -535,6 +744,7 @@ window.ConlangLexiconUI = (() => {
       if (!form || !gloss) return;
 
       const definition = body.querySelector('#lx-definition').value.trim();
+      const fusionalFeatures = parseFusionalBundle(body.querySelector('#lx-fusional')?.value || '');
       const variants = body.querySelector('#lx-variants').value
         .split(',')
         .map((v) => v.trim())
@@ -570,6 +780,7 @@ window.ConlangLexiconUI = (() => {
       if (avmHead) rows.push({ attr: 'HEAD', valType: 'atom', value: avmHead });
       if (grammaticalClass) rows.push({ attr: 'GCLASS', valType: 'atom', value: grammaticalClass.toLowerCase() });
       if (alignmentOrCase) rows.push({ attr: 'CASE', valType: 'atom', value: alignmentOrCase.toLowerCase() });
+      if (fusionalFeatures.length) rows.push({ attr: 'FEATURES', valType: 'list', value: `< ${fusionalFeatures.join(', ')} >` });
       if (ontoClass) rows.push({ attr: 'OWL-CLASS', valType: 'atom', value: ontoClass });
       if (avmExtraPath && avmExtraVal) {
         rows.push({
@@ -579,12 +790,14 @@ window.ConlangLexiconUI = (() => {
         });
       }
 
+      const ipaVal = body.querySelector('#lx-ipa').value.trim();
       const entry = {
         id: `lx-${Date.now()}`,
         form,
         lemma: form.replace(/^-+|-+$|^=+|=+$/g, ''),
-        ipa: body.querySelector('#lx-ipa').value.trim(),
+        ipa: ipaVal,
         variants,
+        fusionalFeatures,
         elementType,
         attachment,
         pos,
@@ -608,6 +821,33 @@ window.ConlangLexiconUI = (() => {
         avm: { type: avmType, tag: '', rows }
       };
 
+      const fm = ensureFlexMetaSafe(cl, entry);
+      const revRaw = body.querySelector('#lx-flex-rev')?.value?.trim() || '';
+      if (revRaw) {
+        fm.senses[0].reversals = revRaw.split(',').map((r) => ({ lang: 'en', form: r.trim() })).filter((r) => r.form);
+      }
+      const semDomRaw = body.querySelector('#lx-flex-semdom')?.value?.trim() || '';
+      if (semDomRaw) {
+        fm.senses[0].semanticDomains = [{ code: semDomRaw.split(/\s+/)[0] || '0', name: semDomRaw, owlClass: ontoClass || '' }];
+      }
+      const cvRaw = body.querySelector('#lx-flex-cv')?.value?.trim() || '';
+      fm.cvPattern = cvRaw || (flexCore?.deriveCvPattern ? flexCore.deriveCvPattern(ipaVal || form) : '');
+
+      const stemName = body.querySelector('#lx-flex-stem-name')?.value?.trim() || '';
+      const stemForm = body.querySelector('#lx-flex-stem-form')?.value?.trim() || '';
+      const stemFeats = body.querySelector('#lx-flex-stem-feats')?.value?.trim() || '';
+      if (stemName && stemForm) {
+        if (flexCore?.addStemName) flexCore.addStemName(cl, entry, { name: stemName, stemForm, features: stemFeats });
+        else fm.stemNames.push({ id: `stem-${Date.now()}`, name: stemName, stemForm, features: stemFeats.split(/[,\s]+/).filter(Boolean) });
+      }
+      const etyRaw = body.querySelector('#lx-flex-ety-src')?.value?.trim() || '';
+      if (etyRaw) fm.etymology.protoForm = etyRaw;
+      const mediaRaw = body.querySelector('#lx-flex-media')?.value?.trim() || '';
+      if (mediaRaw) fm.mediaRefs.push({ id: `med-${Date.now()}`, kind: 'audio', path: mediaRaw, label: mediaRaw });
+      const cfKey = body.querySelector('#lx-flex-cf-key')?.value?.trim() || '';
+      const cfVal = body.querySelector('#lx-flex-cf-val')?.value?.trim() || '';
+      if (cfKey) fm.customFields.push({ key: cfKey, value: cfVal, scope: 'entry' });
+
       cl.lexicon.unshift(entry);
       const parser = callbacks.ensureParser
         ? callbacks.ensureParser(cl)
@@ -621,6 +861,25 @@ window.ConlangLexiconUI = (() => {
       callbacks.onLexiconChanged?.();
       render(body, cl, callbacks);
     };
+
+    // Quick "Open HPSG AVM in Visual Syntax Creator" per lexeme
+    body.querySelectorAll('.lx-open-avm').forEach((btn) => {
+      btn.onclick = () => {
+        const idx = Number(btn.dataset.i);
+        const w = cl.lexicon[idx];
+        if (!w) return;
+        openLexemeInVisualSyntax(cl, w, scopeKey, callbacks, () => render(body, cl, callbacks));
+      };
+    });
+
+    // Per-row collapsible FLEx metadata inspector
+    body.querySelectorAll('.lx-flex-row').forEach((btn) => {
+      btn.onclick = () => {
+        const idx = Number(btn.dataset.i);
+        expandedRowIdx = expandedRowIdx === idx ? null : idx;
+        render(body, cl, callbacks);
+      };
+    });
 
     // Inline + Var button (Electron-safe, supports morph/phon/syn environments)
     body.querySelectorAll('.lx-add-var').forEach((btn) => {
@@ -711,6 +970,7 @@ window.ConlangLexiconUI = (() => {
       b.onclick = () => {
         const idx = Number(b.dataset.i);
         if (addingVarIdx === idx) addingVarIdx = null;
+        if (expandedRowIdx === idx) expandedRowIdx = null;
         const removed = cl.lexicon.splice(idx, 1)[0];
         if (removed && window.MowlCorpusStore) {
           const corpus = window.MowlCorpusStore.getCorpus(scopeKey);

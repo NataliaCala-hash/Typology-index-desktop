@@ -1,5 +1,15 @@
 // web/app/language_workspace_ai_bridge.js
 // Seamless AI integration helper for Conlang Studio & Language Learning Workspace.
+// Ensures:
+//   1. Every conlang has a persisted parser/language code (cl.parserCode / cl.languageCode).
+//   2. Every natural language page keeps its code synced across page, profile (voiceLang),
+//      parser (parserCode), SharedLanguageStudioCore config, and mOWL scopeKey.
+//   3. Compiled HPSG constraints (grammatical, phonotactic, information-structural) from
+//      each language page's isolated parser are forwarded into
+//      ConlangAiBridge.generateNaturalLanguageTurn() and AiAgentBridge.runAgentTurn().
+//   4. ApertiumYuaImporter is never invoked for non-Yucatec languages or custom conlangs.
+//   5. Shared practice turns, glossing, morphemic/phonetic segmentation, guardrail
+//      verification, and ASR/TextGrid alignment stay strictly per-language.
 
 window.LanguageWorkspaceAiBridge = (() => {
   function slugCode(raw, fallback = 'lng') {
@@ -32,6 +42,68 @@ window.LanguageWorkspaceAiBridge = (() => {
     if (parser?.mowlInfluence?.scopeKey) return parser.mowlInfluence.scopeKey;
     if (parser?.conlangId) return `conlang:${parser.conlangId}`;
     return 'lang:default';
+  }
+
+  function resolveActiveParser({ page = null, conlang = null, parser = null } = {}) {
+    if (parser) return parser;
+    if (conlang) {
+      if (window.StudioConlang?.ensureConlangParser) {
+        return window.StudioConlang.ensureConlangParser(conlang);
+      }
+      if (conlang.parserState) return conlang.parserState;
+      if (window.ConlangParserCore?.getParserForConlang) {
+        return window.ConlangParserCore.getParserForConlang(conlang.id, {
+          name: conlang.name,
+          languageCode: conlang.parserCode || conlang.languageCode,
+          scopeKey: resolveScopeKey({ conlang })
+        });
+      }
+    }
+    if (page) {
+      if (window.StudioLanguageWorkspace?.buildParserProxyForPage) {
+        return window.StudioLanguageWorkspace.buildParserProxyForPage(page);
+      }
+      if (window.StudioLanguageWorkspace?.ensureLanguageParser) {
+        return window.StudioLanguageWorkspace.ensureLanguageParser(page);
+      }
+      if (page.parserState) return page.parserState;
+      if (window.ConlangParserCore?.getParserForConlang) {
+        return window.ConlangParserCore.getParserForConlang(page.id, {
+          name: page.languageName,
+          languageCode: page.glottocodeOrIso || page.languageCode,
+          parserCode: page.parserCode,
+          scopeKey: resolveScopeKey({ page })
+        });
+      }
+    }
+    return null;
+  }
+
+  function getCompiledHpsgConstraints(parser = null) {
+    if (!parser) {
+      return {
+        grammar: [],
+        phonotactics: [],
+        infoStructure: [],
+        totalActive: 0,
+        promptSummary: ''
+      };
+    }
+    const grammar = (parser.hpsgAvmConstraints || []).filter((c) => c.enabled !== false);
+    const phonotactics = (parser.phonotacticsConstraints || []).filter((c) => c.enabled !== false);
+    const infoStructure = (parser.infoStructConstraints || []).filter((c) => c.enabled !== false);
+    const promptSummary =
+      window.AiAgentBridge?.getGuardrailSummary?.(parser) ||
+      window.HpsgConstraintCompiler?.summarizeGuardrailsForPrompt?.(parser) ||
+      '';
+
+    return {
+      grammar,
+      phonotactics,
+      infoStructure,
+      totalActive: grammar.length + phonotactics.length + infoStructure.length,
+      promptSummary
+    };
   }
 
   function ensureConlangCode(cl) {
@@ -109,22 +181,23 @@ window.LanguageWorkspaceAiBridge = (() => {
     const raw = String(text || '').trim();
     const isConlang = Boolean(conlang);
     const isYua = !isConlang && isYucatecMaya(page);
+    const activeParser = resolveActiveParser({ page, conlang, parser });
     const langCode = isConlang
       ? ensureConlangCode(conlang)
       : page
       ? ensureLanguageCodes(page).code
       : 'und';
-    const scopeKey = resolveScopeKey({ page, conlang, parser });
+    const scopeKey = resolveScopeKey({ page, conlang, parser: activeParser });
 
     const bridgeParse = window.AiAgentBridge?.parseAndGloss?.(raw, {
       conlang,
-      parser,
+      parser: activeParser,
       langCode: isYua ? 'yua' : langCode,
       scopeKey
     });
 
     const core = window.ConlangParserCore;
-    const mult = core?.parseMultilevel && parser ? core.parseMultilevel(parser, raw) : null;
+    const mult = core?.parseMultilevel && activeParser ? core.parseMultilevel(activeParser, raw) : null;
 
     const tokens = mult?.tokens || bridgeParse?.tokens || [];
     const morphemes =
@@ -154,8 +227,15 @@ window.LanguageWorkspaceAiBridge = (() => {
       mult?.translationLine ||
       bridgeParse?.translationLine ||
       (target && window.SharedLanguageStudioCore?.translateBidirectional
-        ? window.SharedLanguageStudioCore.translateBidirectional(target, parser, raw, 'l2-to-en').output
+        ? window.SharedLanguageStudioCore.translateBidirectional(target, activeParser, raw, 'l2-to-en').output
         : '');
+
+    const guardrailReport =
+      mult?.guardrailReport ||
+      bridgeParse?.guardrailReport ||
+      (activeParser && window.AiAgentBridge?.evaluateGuardrailReport
+        ? window.AiAgentBridge.evaluateGuardrailReport(activeParser, mult || bridgeParse)
+        : null);
 
     return {
       langCode,
@@ -167,6 +247,8 @@ window.LanguageWorkspaceAiBridge = (() => {
       translationLine,
       unknownTokens,
       tokens,
+      guardrailReport,
+      syntaxTreesByFormalism: mult?.syntaxTreesByFormalism || bridgeParse?.syntaxTreesByFormalism || null,
       rawBridge: bridgeParse,
       rawMultilevel: mult
     };
@@ -182,7 +264,8 @@ window.LanguageWorkspaceAiBridge = (() => {
     signal = null
   } = {}) {
     const target = conlang || page;
-    const scopeKey = resolveScopeKey({ page, conlang, parser });
+    const activeParser = resolveActiveParser({ page, conlang, parser });
+    const scopeKey = resolveScopeKey({ page, conlang, parser: activeParser });
     const langKey = conlang
       ? ensureConlangCode(conlang)
       : page
@@ -203,8 +286,8 @@ window.LanguageWorkspaceAiBridge = (() => {
     }
 
     if (feedWord2Vec && target && rawTextGrid && shared?.importTextGridAsCorpus) {
-      shared.importTextGridAsCorpus(target, rawTextGrid, 'asr-align', parser);
-      shared.syncAllSubsystems(target, parser, scopeKey);
+      shared.importTextGridAsCorpus(target, rawTextGrid, 'asr-align', activeParser);
+      shared.syncAllSubsystems(target, activeParser, scopeKey);
     }
 
     const aligned = [];
@@ -223,7 +306,7 @@ window.LanguageWorkspaceAiBridge = (() => {
         if (asrMeta?.text) transcript = String(asrMeta.text).trim();
       }
 
-      const seg = segmentText(transcript, { page, conlang, parser });
+      const seg = segmentText(transcript, { page, conlang, parser: activeParser });
       aligned.push({
         index: i,
         xmin: Number(iv.xmin ?? iv.start ?? 0),
@@ -238,12 +321,72 @@ window.LanguageWorkspaceAiBridge = (() => {
     if (feedWord2Vec && target && shared?.addWord2VecTexts) {
       const lines = aligned.map((a) => a.transcript).filter(Boolean);
       if (lines.length) {
-        shared.addWord2VecTexts(target, lines, { parser, autoTrain: true });
-        shared.syncAllSubsystems(target, parser, scopeKey);
+        shared.addWord2VecTexts(target, lines, { parser: activeParser, autoTrain: true });
+        shared.syncAllSubsystems(target, activeParser, scopeKey);
       }
     }
 
     return aligned;
+  }
+
+  /**
+   * Forwards a language page's (or conlang's) isolated parser and compiled HPSG
+   * constraints directly into AiAgentBridge.runAgentTurn().
+   */
+  async function runAgentTurnForPage({
+    page = null,
+    conlang = null,
+    parser = null,
+    message = '',
+    history = [],
+    mode = 'agent',
+    ttlBody = '',
+    alignments = null,
+    guardrailOverrides = null
+  } = {}) {
+    const activeParser = resolveActiveParser({ page, conlang, parser });
+    const scopeKey = resolveScopeKey({ page, conlang, parser: activeParser });
+    const langCode = conlang
+      ? ensureConlangCode(conlang)
+      : page
+      ? ensureLanguageCodes(page).code
+      : 'und';
+    const hpsgConstraints = getCompiledHpsgConstraints(activeParser);
+
+    if (window.SharedLanguageStudioCore?.syncAllSubsystems && (conlang || page)) {
+      window.SharedLanguageStudioCore.syncAllSubsystems(conlang || page, activeParser, scopeKey);
+    }
+
+    if (!window.AiAgentBridge?.runAgentTurn) {
+      return {
+        ok: false,
+        langKey: langCode,
+        scopeKey,
+        hpsgConstraints,
+        error: 'AiAgentBridge is not loaded.'
+      };
+    }
+
+    const res = await window.AiAgentBridge.runAgentTurn({
+      message,
+      history,
+      scopeKey,
+      conlang: conlang || null,
+      parser: activeParser,
+      langCode,
+      ttlBody,
+      alignments,
+      guardrailOverrides: {
+        enabled: true,
+        ...(guardrailOverrides || {})
+      },
+      mode
+    });
+
+    return {
+      ...res,
+      hpsgConstraints
+    };
   }
 
   async function runPracticeTurn({
@@ -252,45 +395,89 @@ window.LanguageWorkspaceAiBridge = (() => {
     history = [],
     page = null,
     conlang = null,
-    parser = null
+    parser = null,
+    guardrailOverrides = null
   } = {}) {
+    const activeParser = resolveActiveParser({ page, conlang, parser });
+    const hpsgConstraints = getCompiledHpsgConstraints(activeParser);
+
     if (conlang) {
       const code = ensureConlangCode(conlang);
-      const scopeKey = resolveScopeKey({ conlang, parser });
-      window.SharedLanguageStudioCore?.syncAllSubsystems?.(conlang, parser, scopeKey);
+      const scopeKey = resolveScopeKey({ conlang, parser: activeParser });
+      window.SharedLanguageStudioCore?.syncAllSubsystems?.(conlang, activeParser, scopeKey);
       const res = await window.ConlangAiBridge?.generateConlangTurn?.({
         cl: conlang,
-        parser,
+        parser: activeParser,
         mode,
         userInput: prompt,
         history
       });
-      const seg = segmentText(res?.utterance || prompt, { conlang, parser });
-      return { ok: Boolean(res), langCode: code, scopeKey, turn: res, segmentation: seg };
+      const seg = segmentText(res?.utterance || prompt, { conlang, parser: activeParser });
+      return {
+        ok: Boolean(res),
+        langCode: code,
+        scopeKey,
+        turn: res,
+        segmentation: seg,
+        guardrailReport: res?.guardrailReport || seg.guardrailReport || null,
+        hpsgConstraints
+      };
     }
 
     const codes = ensureLanguageCodes(page || {});
-    window.SharedLanguageStudioCore?.syncAllSubsystems?.(page, parser, codes.scopeKey);
-    const natRes = await window.ConlangAiBridge?.generateNaturalLanguageTurn?.({
-      langCode: codes.profileCode,
-      prompt,
-      mode: mode === 'gloss-and-respond' ? 'parse-fragment' : 'respond',
-      history,
+    window.SharedLanguageStudioCore?.syncAllSubsystems?.(page, activeParser, codes.scopeKey);
+
+    if (window.ConlangAiBridge?.generateNaturalLanguageTurn) {
+      const natRes = await window.ConlangAiBridge.generateNaturalLanguageTurn({
+        langCode: codes.profileCode,
+        prompt,
+        mode: mode === 'gloss-and-respond' ? 'parse-fragment' : 'respond',
+        history,
+        page,
+        parser: activeParser
+      });
+      const seg = segmentText(natRes?.utterance || prompt, { page, parser: activeParser });
+      return {
+        ok: Boolean(natRes),
+        turn: natRes,
+        segmentation: seg,
+        guardrailReport: natRes?.guardrailReport || seg.guardrailReport || null,
+        hpsgConstraints,
+        codes
+      };
+    }
+
+    // Fallback directly to AiAgentBridge.runAgentTurn with the page's compiled HPSG constraints
+    const agentRes = await runAgentTurnForPage({
       page,
-      parser
+      parser: activeParser,
+      message: prompt,
+      history,
+      mode: mode === 'gloss-and-respond' ? 'gloss-syntax' : 'agent',
+      guardrailOverrides
     });
-    const seg = segmentText(natRes?.utterance || prompt, { page, parser });
-    return { ok: Boolean(natRes), turn: natRes, segmentation: seg, codes };
+    const seg = segmentText(agentRes?.reply || prompt, { page, parser: activeParser });
+    return {
+      ok: Boolean(agentRes?.ok),
+      turn: agentRes,
+      segmentation: seg,
+      guardrailReport: agentRes?.guardrailReport || seg.guardrailReport || null,
+      hpsgConstraints,
+      codes
+    };
   }
 
   return {
     slugCode,
     isYucatecMaya,
     resolveScopeKey,
+    resolveActiveParser,
+    getCompiledHpsgConstraints,
     ensureConlangCode,
     ensureLanguageCodes,
     segmentText,
     alignAsrTextGrid,
+    runAgentTurnForPage,
     runPracticeTurn
   };
 })();

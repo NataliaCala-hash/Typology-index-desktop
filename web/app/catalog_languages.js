@@ -539,5 +539,65 @@ window.CatalogLanguages = (() => {
     }))
   ];
 
-  return { ENTITIES };
+
+  const FAMILY_SEMANTIC_DOMAIN_MAP = {
+    'fam-contact-root': [{ code: '4', name: 'Social Behavior & Kinship', owlClass: 'dul:Collection' }],
+    'fam-afroasiatic': [{ code: '3', name: 'Language & Thought', owlClass: 'cco:Lexicon' }],
+    'fam-semitic': [{ code: '3', name: 'Language & Thought', owlClass: 'cco:Lexicon' }],
+    'fam-berber': [{ code: '3', name: 'Language & Thought', owlClass: 'cco:Lexicon' }],
+    'fam-chadic': [{ code: '3', name: 'Language & Thought', owlClass: 'cco:Lexicon' }],
+    'fam-cushitic': [{ code: '3', name: 'Language & Thought', owlClass: 'cco:Lexicon' }],
+    'fam-egyptian-coptic': [{ code: '3', name: 'Language & Thought', owlClass: 'cco:Lexicon' }],
+    'fam-omotic': [{ code: '3', name: 'Language & Thought', owlClass: 'cco:Lexicon' }],
+    'fam-niger-congo': [{ code: '4', name: 'Social Behavior & Kinship', owlClass: 'bfo:Role' }],
+    'fam-atlantic-congo': [{ code: '4', name: 'Social Behavior & Kinship', owlClass: 'bfo:Role' }],
+    'fam-benue-congo': [{ code: '4', name: 'Social Behavior & Kinship', owlClass: 'bfo:Role' }],
+    'fam-bantoid': [{ code: '4', name: 'Social Behavior & Kinship', owlClass: 'bfo:Role' }],
+    'fam-bantu': [{ code: '4', name: 'Social Behavior & Kinship', owlClass: 'bfo:Role' }],
+    'fam-grassfields': [{ code: '4', name: 'Social Behavior & Kinship', owlClass: 'bfo:Role' }],
+    'fam-khoe-kwadi': [{ code: '2', name: 'Person & Body', owlClass: 'bfo:MaterialEntity' }],
+    'fam-kxa': [{ code: '2', name: 'Person & Body', owlClass: 'bfo:MaterialEntity' }],
+    'fam-tuu': [{ code: '2', name: 'Person & Body', owlClass: 'bfo:MaterialEntity' }],
+    'fam-hadza': [{ code: '2', name: 'Person & Body', owlClass: 'bfo:MaterialEntity' }],
+    'fam-sandawe': [{ code: '2', name: 'Person & Body', owlClass: 'bfo:MaterialEntity' }],
+    'fam-otomanguean': [{ code: '1', name: 'Universe, Creation', owlClass: 'dul:Concept' }],
+    'fam-mixtecan': [{ code: '1', name: 'Universe, Creation', owlClass: 'dul:Concept' }],
+    'fam-zapotecan': [{ code: '1', name: 'Universe, Creation', owlClass: 'dul:Concept' }],
+    'fam-otopamean': [{ code: '1', name: 'Universe, Creation', owlClass: 'dul:Concept' }],
+    'fam-chinantecan': [{ code: '1', name: 'Universe, Creation', owlClass: 'dul:Concept' }],
+    'fam-popolocan': [{ code: '1', name: 'Universe, Creation', owlClass: 'dul:Concept' }],
+    'fam-tlapanec-subtiaba': [{ code: '1', name: 'Universe, Creation', owlClass: 'dul:Concept' }],
+    'fam-amuzgoan': [{ code: '1', name: 'Universe, Creation', owlClass: 'dul:Concept' }],
+    'fam-manguean': [{ code: '1', name: 'Universe, Creation', owlClass: 'dul:Concept' }],
+    'fam-mayan': [{ code: '5', name: 'Daily Life, Food & Shelter', owlClass: 'bfo:Artifact' }],
+    'fam-quechuan': [{ code: '6', name: 'Work, Agriculture & Craft', owlClass: 'bfo:Process' }],
+    'fam-aymaran': [{ code: '6', name: 'Work, Agriculture & Craft', owlClass: 'bfo:Process' }],
+    'fam-austronesian': [{ code: '7', name: 'Physical Actions & Motion', owlClass: 'bfo:Process' }],
+    'fam-pama-nyungan': [{ code: '9', name: 'Grammar, Deixis & Discourse', owlClass: 'dul:Description' }]
+  };
+
+  function resolveFamilyDomainCrosswalk(familyId) {
+    let cur = familyId;
+    const visited = new Set();
+    const byId = new Map(FAMILIES.map((f) => [f[0], f]));
+    while (cur && !visited.has(cur)) {
+      visited.add(cur);
+      if (FAMILY_SEMANTIC_DOMAIN_MAP[cur]) return FAMILY_SEMANTIC_DOMAIN_MAP[cur];
+      const fam = byId.get(cur);
+      cur = fam ? fam[2] : null;
+    }
+    return [{ code: '3', name: 'Language & Thought', owlClass: 'cco:InformationContentEntity' }];
+  }
+
+  for (const ent of ENTITIES) {
+    const famId = ent.kind === 'Language Family' ? ent.id : ent.parentId;
+    const domains = resolveFamilyDomainCrosswalk(famId);
+    ent.flexSemanticDomains = domains.map((d) => ({ code: d.code, name: d.name }));
+    ent.mowlOwlClass = domains[0]?.owlClass || 'cco:InformationContentEntity';
+    if (ent.kind === 'Language' && ent.apicsId) {
+      ent.semioticCrosswalkIds = ['sem-code-switching', 'sem-diglossia'];
+    }
+  }
+
+  return { ENTITIES, FAMILY_SEMANTIC_DOMAIN_MAP, resolveFamilyDomainCrosswalk };
 })();

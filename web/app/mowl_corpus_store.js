@@ -54,7 +54,175 @@ window.MowlCorpusStore = (() => {
   function ensureCorpusShape(record, scopeKey, meta = {}) {
     const now = new Date().toISOString();
     if (!record || typeof record !== 'object') {
-      return {
+    
+  function syncFlexDomainsAndReversalsToScope(scopeKey, target, { analysisLang = 'en', immediateSave = true } = {}) {
+    if (!target || !Array.isArray(target.lexicon)) return { bindingsAdded: 0, sentencesAdded: 0 };
+    const key = String(scopeKey || 'custom:default').trim();
+    const corpus = getCorpus(key, { label: target.name || target.languageName || key });
+    const lang = String(analysisLang || target.dictionaryConfig?.analysisLang || 'en').toLowerCase();
+    let bindingsAdded = 0;
+    let sentencesAdded = 0;
+
+    const flexCore = window.FlexDictionaryCore;
+    if (flexCore?.ensureTargetState) flexCore.ensureTargetState(target);
+
+    for (const entry of target.lexicon) {
+      if (!entry) continue;
+      const fm = entry.flexMeta || {};
+      const senses = Array.isArray(fm.senses) && fm.senses.length
+        ? fm.senses
+        : [{
+            id: `sns-${entry.id || entry.form}`,
+            gloss: entry.gloss || '',
+            definition: entry.definition || '',
+            pos: entry.pos || 'LEX',
+            semanticDomains: entry.ontoClass ? [{ code: '0', name: entry.ontoClass, owlClass: entry.ontoClass }] : [],
+            reversals: entry.gloss ? [{ lang, form: entry.gloss }] : [],
+            examples: []
+          }];
+
+      for (const sense of senses) {
+        const doms = Array.isArray(sense.semanticDomains) ? sense.semanticDomains : [];
+        const revs = Array.isArray(sense.reversals) ? sense.reversals : [];
+        const primaryOwl = entry.ontoClass || doms.find((d) => d.owlClass)?.owlClass || '';
+
+        // 1. Bind semantic domains to lexical ontology bindings
+        for (const dom of doms) {
+          const domLabel = [dom.code, dom.name].filter(Boolean).join(' ').trim();
+          const owlCls = dom.owlClass || primaryOwl || (domLabel ? `flex:SemDom_${domLabel.replace(/\W+/g, '_')}` : '');
+          if (!owlCls) continue;
+          const b = addLexicalOntologyBinding(
+            key,
+            {
+              lexemeId: entry.id,
+              form: entry.form,
+              lemma: entry.lemma || entry.form,
+              gloss: sense.gloss || entry.gloss || '',
+              pos: sense.pos || entry.pos || '',
+              ontoClass: owlCls,
+              relation: 'flex:mapsToSemanticDomain',
+              ontoProperty: entry.ontoProperty || '',
+              notes: domLabel ? `Semantic Domain: ${domLabel}` : ''
+            },
+            false
+          );
+          if (b) bindingsAdded++;
+        }
+
+        // 2. Bind reversal concepts to scoped mOWL graph/bindings & sentence triples
+        for (const rev of revs) {
+          const revForm = String(rev.form || '').trim();
+          if (!revForm) continue;
+          const revLang = String(rev.lang || lang).toLowerCase();
+          const revConcept = `flex:Reversal_${revLang}_${revForm.replace(/\W+/g, '_')}`;
+          const b = addLexicalOntologyBinding(
+            key,
+            {
+              lexemeId: entry.id,
+              form: revForm,
+              lemma: revForm.toLowerCase(),
+              gloss: entry.form,
+              pos: sense.pos || entry.pos || '',
+              ontoClass: primaryOwl || revConcept,
+              relation: 'flex:reversalOf',
+              ontoProperty: 'flex:reversalOf',
+              notes: `Reversal (${revLang}) of ${entry.form} (${sense.gloss || entry.gloss || ''})`
+            },
+            false
+          );
+          if (b) bindingsAdded++;
+
+          if (entry.form) {
+            const relId = `mrel-rev-${entry.id}-${revLang}-${revForm.toLowerCase().replace(/\W+/g, '_')}`;
+            const exists = corpus.sentences.some((s) => s.id === `msent-rev-${entry.id}`);
+            if (!exists) {
+              addManualSentenceParse(
+                key,
+                {
+                  id: `msent-rev-${entry.id}`,
+                  text: `${entry.form} — ${revForm}`,
+                  translation: revForm,
+                  source: 'flex-reversal',
+                  tokens: [
+                    { surface: entry.form, lemma: entry.lemma || entry.form, gloss: sense.gloss || entry.gloss || '', pos: entry.pos || 'LEX', ontoClass: primaryOwl || '' },
+                    { surface: revForm, lemma: revForm.toLowerCase(), gloss: 'REV', pos: 'REV', ontoClass: revConcept }
+                  ],
+                  relations: [
+                    {
+                      id: relId,
+                      source: entry.form,
+                      sourceClass: primaryOwl || '',
+                      relation: 'flex:hasReversalConcept',
+                      target: revForm,
+                      targetClass: revConcept
+                    }
+                  ],
+                  notes: `Auto-synced from FLEx reversal index (${revLang})`
+                },
+                false
+              );
+              sentencesAdded++;
+            }
+          }
+        }
+      }
+    }
+
+    if (immediateSave && (bindingsAdded || sentencesAdded)) {
+      saveToStore(true);
+    }
+    return { bindingsAdded, sentencesAdded };
+  }
+
+  function exportScopedMowlTurtle(scopeKey, target = null) {
+    const key = String(scopeKey || 'custom:default').trim();
+    const corpus = getCorpus(key);
+    const lines = [
+      `@prefix : <http://typologyindex.org/ont#> .`,
+      `@prefix flex: <http://typologyindex.org/flex#> .`,
+      `@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .`,
+      `@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .`,
+      `@prefix owl: <http://www.w3.org/2002/07/owl#> .`,
+      ''
+    ];
+
+    const safeId = (s) => String(s || '').replace(/[^a-zA-Z0-9_]/g, '_') || 'item';
+
+    for (const b of corpus.lexicalBindings || []) {
+      const subj = `:lex_${safeId(b.form)}`;
+      lines.push(`${subj} rdfs:label "${String(b.form).replace(/"/g, '\\"')}" .`);
+      if (b.ontoClass) lines.push(`${subj} rdf:type ${b.ontoClass} .`);
+      if (b.ontoProperty) lines.push(`${subj} ${b.ontoProperty} :${safeId(b.gloss || b.lemma)} .`);
+      if (b.relation === 'flex:reversalOf' && b.gloss) {
+        lines.push(`${subj} flex:reversalOf :lex_${safeId(b.gloss)} .`);
+      }
+    }
+
+    if (target && Array.isArray(target.lexicon)) {
+      for (const entry of target.lexicon) {
+        const lxId = `:lex_${safeId(entry.form)}`;
+        for (const s of entry.flexMeta?.senses || []) {
+          for (const d of s.semanticDomains || []) {
+            const domId = `flex:SemDom_${safeId([d.code, d.name].filter(Boolean).join('_'))}`;
+            lines.push(`${domId} a owl:Class ; rdfs:label "${String([d.code, d.name].filter(Boolean).join(' ')).replace(/"/g, '\\"')}" .`);
+            lines.push(`${lxId} flex:mapsToSemanticDomain ${domId} .`);
+            if (d.owlClass) lines.push(`${domId} rdfs:subClassOf ${d.owlClass} .`);
+          }
+          for (const r of s.reversals || []) {
+            const revId = `flex:Reversal_${safeId(r.lang || 'en')}_${safeId(r.form)}`;
+            lines.push(`${revId} a owl:Class ; rdfs:label "${String(r.form).replace(/"/g, '\\"')}" .`);
+            lines.push(`${lxId} flex:hasReversalConcept ${revId} .`);
+          }
+        }
+      }
+    }
+
+    return lines.join('\n').trim();
+  }
+
+  return {
+    syncFlexDomainsAndReversalsToScope,
+    exportScopedMowlTurtle,
         scopeKey,
         label: meta.label || scopeKey,
         workspaceType: meta.workspaceType || inferWorkspaceType(scopeKey),
@@ -250,7 +418,175 @@ window.MowlCorpusStore = (() => {
     return Object.entries(bucket)
       .map(([key, rec]) => {
         const c = ensureCorpusShape(rec, key);
-        return {
+      
+  function syncFlexDomainsAndReversalsToScope(scopeKey, target, { analysisLang = 'en', immediateSave = true } = {}) {
+    if (!target || !Array.isArray(target.lexicon)) return { bindingsAdded: 0, sentencesAdded: 0 };
+    const key = String(scopeKey || 'custom:default').trim();
+    const corpus = getCorpus(key, { label: target.name || target.languageName || key });
+    const lang = String(analysisLang || target.dictionaryConfig?.analysisLang || 'en').toLowerCase();
+    let bindingsAdded = 0;
+    let sentencesAdded = 0;
+
+    const flexCore = window.FlexDictionaryCore;
+    if (flexCore?.ensureTargetState) flexCore.ensureTargetState(target);
+
+    for (const entry of target.lexicon) {
+      if (!entry) continue;
+      const fm = entry.flexMeta || {};
+      const senses = Array.isArray(fm.senses) && fm.senses.length
+        ? fm.senses
+        : [{
+            id: `sns-${entry.id || entry.form}`,
+            gloss: entry.gloss || '',
+            definition: entry.definition || '',
+            pos: entry.pos || 'LEX',
+            semanticDomains: entry.ontoClass ? [{ code: '0', name: entry.ontoClass, owlClass: entry.ontoClass }] : [],
+            reversals: entry.gloss ? [{ lang, form: entry.gloss }] : [],
+            examples: []
+          }];
+
+      for (const sense of senses) {
+        const doms = Array.isArray(sense.semanticDomains) ? sense.semanticDomains : [];
+        const revs = Array.isArray(sense.reversals) ? sense.reversals : [];
+        const primaryOwl = entry.ontoClass || doms.find((d) => d.owlClass)?.owlClass || '';
+
+        // 1. Bind semantic domains to lexical ontology bindings
+        for (const dom of doms) {
+          const domLabel = [dom.code, dom.name].filter(Boolean).join(' ').trim();
+          const owlCls = dom.owlClass || primaryOwl || (domLabel ? `flex:SemDom_${domLabel.replace(/\W+/g, '_')}` : '');
+          if (!owlCls) continue;
+          const b = addLexicalOntologyBinding(
+            key,
+            {
+              lexemeId: entry.id,
+              form: entry.form,
+              lemma: entry.lemma || entry.form,
+              gloss: sense.gloss || entry.gloss || '',
+              pos: sense.pos || entry.pos || '',
+              ontoClass: owlCls,
+              relation: 'flex:mapsToSemanticDomain',
+              ontoProperty: entry.ontoProperty || '',
+              notes: domLabel ? `Semantic Domain: ${domLabel}` : ''
+            },
+            false
+          );
+          if (b) bindingsAdded++;
+        }
+
+        // 2. Bind reversal concepts to scoped mOWL graph/bindings & sentence triples
+        for (const rev of revs) {
+          const revForm = String(rev.form || '').trim();
+          if (!revForm) continue;
+          const revLang = String(rev.lang || lang).toLowerCase();
+          const revConcept = `flex:Reversal_${revLang}_${revForm.replace(/\W+/g, '_')}`;
+          const b = addLexicalOntologyBinding(
+            key,
+            {
+              lexemeId: entry.id,
+              form: revForm,
+              lemma: revForm.toLowerCase(),
+              gloss: entry.form,
+              pos: sense.pos || entry.pos || '',
+              ontoClass: primaryOwl || revConcept,
+              relation: 'flex:reversalOf',
+              ontoProperty: 'flex:reversalOf',
+              notes: `Reversal (${revLang}) of ${entry.form} (${sense.gloss || entry.gloss || ''})`
+            },
+            false
+          );
+          if (b) bindingsAdded++;
+
+          if (entry.form) {
+            const relId = `mrel-rev-${entry.id}-${revLang}-${revForm.toLowerCase().replace(/\W+/g, '_')}`;
+            const exists = corpus.sentences.some((s) => s.id === `msent-rev-${entry.id}`);
+            if (!exists) {
+              addManualSentenceParse(
+                key,
+                {
+                  id: `msent-rev-${entry.id}`,
+                  text: `${entry.form} — ${revForm}`,
+                  translation: revForm,
+                  source: 'flex-reversal',
+                  tokens: [
+                    { surface: entry.form, lemma: entry.lemma || entry.form, gloss: sense.gloss || entry.gloss || '', pos: entry.pos || 'LEX', ontoClass: primaryOwl || '' },
+                    { surface: revForm, lemma: revForm.toLowerCase(), gloss: 'REV', pos: 'REV', ontoClass: revConcept }
+                  ],
+                  relations: [
+                    {
+                      id: relId,
+                      source: entry.form,
+                      sourceClass: primaryOwl || '',
+                      relation: 'flex:hasReversalConcept',
+                      target: revForm,
+                      targetClass: revConcept
+                    }
+                  ],
+                  notes: `Auto-synced from FLEx reversal index (${revLang})`
+                },
+                false
+              );
+              sentencesAdded++;
+            }
+          }
+        }
+      }
+    }
+
+    if (immediateSave && (bindingsAdded || sentencesAdded)) {
+      saveToStore(true);
+    }
+    return { bindingsAdded, sentencesAdded };
+  }
+
+  function exportScopedMowlTurtle(scopeKey, target = null) {
+    const key = String(scopeKey || 'custom:default').trim();
+    const corpus = getCorpus(key);
+    const lines = [
+      `@prefix : <http://typologyindex.org/ont#> .`,
+      `@prefix flex: <http://typologyindex.org/flex#> .`,
+      `@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .`,
+      `@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .`,
+      `@prefix owl: <http://www.w3.org/2002/07/owl#> .`,
+      ''
+    ];
+
+    const safeId = (s) => String(s || '').replace(/[^a-zA-Z0-9_]/g, '_') || 'item';
+
+    for (const b of corpus.lexicalBindings || []) {
+      const subj = `:lex_${safeId(b.form)}`;
+      lines.push(`${subj} rdfs:label "${String(b.form).replace(/"/g, '\\"')}" .`);
+      if (b.ontoClass) lines.push(`${subj} rdf:type ${b.ontoClass} .`);
+      if (b.ontoProperty) lines.push(`${subj} ${b.ontoProperty} :${safeId(b.gloss || b.lemma)} .`);
+      if (b.relation === 'flex:reversalOf' && b.gloss) {
+        lines.push(`${subj} flex:reversalOf :lex_${safeId(b.gloss)} .`);
+      }
+    }
+
+    if (target && Array.isArray(target.lexicon)) {
+      for (const entry of target.lexicon) {
+        const lxId = `:lex_${safeId(entry.form)}`;
+        for (const s of entry.flexMeta?.senses || []) {
+          for (const d of s.semanticDomains || []) {
+            const domId = `flex:SemDom_${safeId([d.code, d.name].filter(Boolean).join('_'))}`;
+            lines.push(`${domId} a owl:Class ; rdfs:label "${String([d.code, d.name].filter(Boolean).join(' ')).replace(/"/g, '\\"')}" .`);
+            lines.push(`${lxId} flex:mapsToSemanticDomain ${domId} .`);
+            if (d.owlClass) lines.push(`${domId} rdfs:subClassOf ${d.owlClass} .`);
+          }
+          for (const r of s.reversals || []) {
+            const revId = `flex:Reversal_${safeId(r.lang || 'en')}_${safeId(r.form)}`;
+            lines.push(`${revId} a owl:Class ; rdfs:label "${String(r.form).replace(/"/g, '\\"')}" .`);
+            lines.push(`${lxId} flex:hasReversalConcept ${revId} .`);
+          }
+        }
+      }
+    }
+
+    return lines.join('\n').trim();
+  }
+
+  return {
+    syncFlexDomainsAndReversalsToScope,
+    exportScopedMowlTurtle,
           scopeKey: c.scopeKey,
           label: c.label,
           workspaceType: c.workspaceType,
@@ -299,7 +635,175 @@ window.MowlCorpusStore = (() => {
     return corpus;
   }
 
+
+  function syncFlexDomainsAndReversalsToScope(scopeKey, target, { analysisLang = 'en', immediateSave = true } = {}) {
+    if (!target || !Array.isArray(target.lexicon)) return { bindingsAdded: 0, sentencesAdded: 0 };
+    const key = String(scopeKey || 'custom:default').trim();
+    const corpus = getCorpus(key, { label: target.name || target.languageName || key });
+    const lang = String(analysisLang || target.dictionaryConfig?.analysisLang || 'en').toLowerCase();
+    let bindingsAdded = 0;
+    let sentencesAdded = 0;
+
+    const flexCore = window.FlexDictionaryCore;
+    if (flexCore?.ensureTargetState) flexCore.ensureTargetState(target);
+
+    for (const entry of target.lexicon) {
+      if (!entry) continue;
+      const fm = entry.flexMeta || {};
+      const senses = Array.isArray(fm.senses) && fm.senses.length
+        ? fm.senses
+        : [{
+            id: `sns-${entry.id || entry.form}`,
+            gloss: entry.gloss || '',
+            definition: entry.definition || '',
+            pos: entry.pos || 'LEX',
+            semanticDomains: entry.ontoClass ? [{ code: '0', name: entry.ontoClass, owlClass: entry.ontoClass }] : [],
+            reversals: entry.gloss ? [{ lang, form: entry.gloss }] : [],
+            examples: []
+          }];
+
+      for (const sense of senses) {
+        const doms = Array.isArray(sense.semanticDomains) ? sense.semanticDomains : [];
+        const revs = Array.isArray(sense.reversals) ? sense.reversals : [];
+        const primaryOwl = entry.ontoClass || doms.find((d) => d.owlClass)?.owlClass || '';
+
+        // 1. Bind semantic domains to lexical ontology bindings
+        for (const dom of doms) {
+          const domLabel = [dom.code, dom.name].filter(Boolean).join(' ').trim();
+          const owlCls = dom.owlClass || primaryOwl || (domLabel ? `flex:SemDom_${domLabel.replace(/\W+/g, '_')}` : '');
+          if (!owlCls) continue;
+          const b = addLexicalOntologyBinding(
+            key,
+            {
+              lexemeId: entry.id,
+              form: entry.form,
+              lemma: entry.lemma || entry.form,
+              gloss: sense.gloss || entry.gloss || '',
+              pos: sense.pos || entry.pos || '',
+              ontoClass: owlCls,
+              relation: 'flex:mapsToSemanticDomain',
+              ontoProperty: entry.ontoProperty || '',
+              notes: domLabel ? `Semantic Domain: ${domLabel}` : ''
+            },
+            false
+          );
+          if (b) bindingsAdded++;
+        }
+
+        // 2. Bind reversal concepts to scoped mOWL graph/bindings & sentence triples
+        for (const rev of revs) {
+          const revForm = String(rev.form || '').trim();
+          if (!revForm) continue;
+          const revLang = String(rev.lang || lang).toLowerCase();
+          const revConcept = `flex:Reversal_${revLang}_${revForm.replace(/\W+/g, '_')}`;
+          const b = addLexicalOntologyBinding(
+            key,
+            {
+              lexemeId: entry.id,
+              form: revForm,
+              lemma: revForm.toLowerCase(),
+              gloss: entry.form,
+              pos: sense.pos || entry.pos || '',
+              ontoClass: primaryOwl || revConcept,
+              relation: 'flex:reversalOf',
+              ontoProperty: 'flex:reversalOf',
+              notes: `Reversal (${revLang}) of ${entry.form} (${sense.gloss || entry.gloss || ''})`
+            },
+            false
+          );
+          if (b) bindingsAdded++;
+
+          if (entry.form) {
+            const relId = `mrel-rev-${entry.id}-${revLang}-${revForm.toLowerCase().replace(/\W+/g, '_')}`;
+            const exists = corpus.sentences.some((s) => s.id === `msent-rev-${entry.id}`);
+            if (!exists) {
+              addManualSentenceParse(
+                key,
+                {
+                  id: `msent-rev-${entry.id}`,
+                  text: `${entry.form} — ${revForm}`,
+                  translation: revForm,
+                  source: 'flex-reversal',
+                  tokens: [
+                    { surface: entry.form, lemma: entry.lemma || entry.form, gloss: sense.gloss || entry.gloss || '', pos: entry.pos || 'LEX', ontoClass: primaryOwl || '' },
+                    { surface: revForm, lemma: revForm.toLowerCase(), gloss: 'REV', pos: 'REV', ontoClass: revConcept }
+                  ],
+                  relations: [
+                    {
+                      id: relId,
+                      source: entry.form,
+                      sourceClass: primaryOwl || '',
+                      relation: 'flex:hasReversalConcept',
+                      target: revForm,
+                      targetClass: revConcept
+                    }
+                  ],
+                  notes: `Auto-synced from FLEx reversal index (${revLang})`
+                },
+                false
+              );
+              sentencesAdded++;
+            }
+          }
+        }
+      }
+    }
+
+    if (immediateSave && (bindingsAdded || sentencesAdded)) {
+      saveToStore(true);
+    }
+    return { bindingsAdded, sentencesAdded };
+  }
+
+  function exportScopedMowlTurtle(scopeKey, target = null) {
+    const key = String(scopeKey || 'custom:default').trim();
+    const corpus = getCorpus(key);
+    const lines = [
+      `@prefix : <http://typologyindex.org/ont#> .`,
+      `@prefix flex: <http://typologyindex.org/flex#> .`,
+      `@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .`,
+      `@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .`,
+      `@prefix owl: <http://www.w3.org/2002/07/owl#> .`,
+      ''
+    ];
+
+    const safeId = (s) => String(s || '').replace(/[^a-zA-Z0-9_]/g, '_') || 'item';
+
+    for (const b of corpus.lexicalBindings || []) {
+      const subj = `:lex_${safeId(b.form)}`;
+      lines.push(`${subj} rdfs:label "${String(b.form).replace(/"/g, '\\"')}" .`);
+      if (b.ontoClass) lines.push(`${subj} rdf:type ${b.ontoClass} .`);
+      if (b.ontoProperty) lines.push(`${subj} ${b.ontoProperty} :${safeId(b.gloss || b.lemma)} .`);
+      if (b.relation === 'flex:reversalOf' && b.gloss) {
+        lines.push(`${subj} flex:reversalOf :lex_${safeId(b.gloss)} .`);
+      }
+    }
+
+    if (target && Array.isArray(target.lexicon)) {
+      for (const entry of target.lexicon) {
+        const lxId = `:lex_${safeId(entry.form)}`;
+        for (const s of entry.flexMeta?.senses || []) {
+          for (const d of s.semanticDomains || []) {
+            const domId = `flex:SemDom_${safeId([d.code, d.name].filter(Boolean).join('_'))}`;
+            lines.push(`${domId} a owl:Class ; rdfs:label "${String([d.code, d.name].filter(Boolean).join(' ')).replace(/"/g, '\\"')}" .`);
+            lines.push(`${lxId} flex:mapsToSemanticDomain ${domId} .`);
+            if (d.owlClass) lines.push(`${domId} rdfs:subClassOf ${d.owlClass} .`);
+          }
+          for (const r of s.reversals || []) {
+            const revId = `flex:Reversal_${safeId(r.lang || 'en')}_${safeId(r.form)}`;
+            lines.push(`${revId} a owl:Class ; rdfs:label "${String(r.form).replace(/"/g, '\\"')}" .`);
+            lines.push(`${lxId} flex:hasReversalConcept ${revId} .`);
+          }
+        }
+      }
+    }
+
+    return lines.join('\n').trim();
+  }
+
   return {
+    syncFlexDomainsAndReversalsToScope,
+    exportScopedMowlTurtle,
     DEFAULT_CORPUS_CONFIG,
     makeScopeKey,
     getCorpus,

@@ -1,5 +1,7 @@
 // web/app/catalog_features.js
 // Modular Knowledge Catalog Domain 3: Linguistic Typology Features (Phonetics–Semantics, WALS & APiCS)
+// Includes non-breaking metadata hooks for FLEx Semantic Domain (DDP-4) & mOWL/BFO cross-walking.
+
 window.CatalogFeatures = (() => {
   const FEATURES = [
     ['feat-phonet-vot', 'Voice Onset Time (VOT) Categories & Laryngeal Contrasts', null, '4A', null, 'Phonetics', 'Voice_onset_time', 'Timing between oral stop release and vocal fold vibration onset: Prevoiced, Short-lag, Long-lag aspirated, and 3-way/4-way laryngeal contrasts.'],
@@ -51,10 +53,156 @@ window.CatalogFeatures = (() => {
     ['feat-apics-92', 'APiCS 92: Predicate Clefting / Fronting for Focus', null, null, '92', 'Simple Clauses (APiCS)', 'Predicate_cleft_construction', 'Copying a verb root to clause-initial focus position while leaving an in-situ copy.']
   ];
 
-  const ENTITIES = FEATURES.map(([id, name, parentId, walsId, apicsId, area, wiki, description]) => ({
-    id, name, kind: 'Linguistic Feature', parentId, walsId, apicsId, area,
-    wikipedia: `https://en.wikipedia.org/wiki/${wiki}`, description
-  }));
+  const AREA_CROSSWALK = {
+    Phonetics: {
+      flexDomainCodes: ['2', '3'],
+      flexDomainNames: ['Person & Body', 'Language & Thought'],
+      owlClass: 'bfo:MaterialEntity',
+      semioticLinks: ['sem-multimodal-kinesics', 'sem-orders-indexicality']
+    },
+    Phonology: {
+      flexDomainCodes: ['3'],
+      flexDomainNames: ['Language & Thought'],
+      owlClass: 'cco:InformationContentEntity',
+      semioticLinks: ['sem-script-orthography', 'sem-orders-indexicality']
+    },
+    Morphology: {
+      flexDomainCodes: ['3', '9'],
+      flexDomainNames: ['Language & Thought', 'Grammar, Deixis & Discourse'],
+      owlClass: 'cco:Lexicon',
+      semioticLinks: ['sem-honorific-registers', 'sem-avoidance-speech']
+    },
+    'Nominal Categories': {
+      flexDomainCodes: ['2', '4', '9'],
+      flexDomainNames: ['Person & Body', 'Social Behavior & Kinship', 'Grammar, Deixis & Discourse'],
+      owlClass: 'bfo:Role',
+      semioticLinks: ['sem-tv-pronouns', 'sem-unilineal-descent']
+    },
+    'Verbal Categories': {
+      flexDomainCodes: ['6', '7', '9'],
+      flexDomainNames: ['Work, Agriculture & Craft', 'Physical Actions & Motion', 'Grammar, Deixis & Discourse'],
+      owlClass: 'bfo:Process',
+      semioticLinks: ['sem-speech-acts', 'sem-rites-of-passage']
+    },
+    'Word Order': {
+      flexDomainCodes: ['9'],
+      flexDomainNames: ['Grammar, Deixis & Discourse'],
+      owlClass: 'cco:Grammar',
+      semioticLinks: ['sem-cooperative-principle']
+    },
+    'Simple Clauses': {
+      flexDomainCodes: ['4', '9'],
+      flexDomainNames: ['Social Behavior & Kinship', 'Grammar, Deixis & Discourse'],
+      owlClass: 'dul:Description',
+      semioticLinks: ['sem-speech-acts', 'sem-politeness-face']
+    },
+    'Complex Sentences': {
+      flexDomainCodes: ['3', '9'],
+      flexDomainNames: ['Language & Thought', 'Grammar, Deixis & Discourse'],
+      owlClass: 'dul:Situation',
+      semioticLinks: ['sem-code-switching']
+    },
+    'Semantic Typology': {
+      flexDomainCodes: ['1', '2', '4', '7', '8', '9'],
+      flexDomainNames: ['Universe, Creation', 'Person & Body', 'Social Behavior & Kinship', 'Physical Actions & Motion', 'States, Qualities & Quantity', 'Grammar, Deixis & Discourse'],
+      owlClass: 'dul:Concept',
+      semioticLinks: ['sem-peircean-triad', 'sem-index', 'sem-icon', 'sem-symbol']
+    },
+    'Word Order (APiCS)': {
+      flexDomainCodes: ['4', '9'],
+      flexDomainNames: ['Social Behavior & Kinship', 'Grammar, Deixis & Discourse'],
+      owlClass: 'cco:Grammar',
+      semioticLinks: ['sem-code-switching', 'sem-diglossia']
+    },
+    'Verbal Categories (APiCS)': {
+      flexDomainCodes: ['7', '9'],
+      flexDomainNames: ['Physical Actions & Motion', 'Grammar, Deixis & Discourse'],
+      owlClass: 'bfo:Process',
+      semioticLinks: ['sem-speech-acts']
+    },
+    'Simple Clauses (APiCS)': {
+      flexDomainCodes: ['4', '9'],
+      flexDomainNames: ['Social Behavior & Kinship', 'Grammar, Deixis & Discourse'],
+      owlClass: 'dul:Description',
+      semioticLinks: ['sem-politeness-face']
+    }
+  };
 
-  return { ENTITIES };
+  const FEATURE_OVERRIDES = {
+    'feat-sem-kinship': {
+      flexDomainCodes: ['4'],
+      flexDomainNames: ['Social Behavior & Kinship'],
+      owlClass: 'bfo:Role',
+      semioticLinks: ['sem-unilineal-descent', 'sem-exogamy-endogamy', 'sem-joking-avoidance-kin']
+    },
+    'feat-sem-evidentiality': {
+      flexDomainCodes: ['3', '9'],
+      flexDomainNames: ['Language & Thought', 'Grammar, Deixis & Discourse'],
+      owlClass: 'cco:DescriptiveInformationContentEntity',
+      semioticLinks: ['sem-index', 'sem-semiotic-ideology']
+    },
+    'feat-sem-obviation': {
+      flexDomainCodes: ['4', '9'],
+      flexDomainNames: ['Social Behavior & Kinship', 'Grammar, Deixis & Discourse'],
+      owlClass: 'dul:Role',
+      semioticLinks: ['sem-tv-pronouns', 'sem-orders-indexicality']
+    },
+    'feat-wals-39A': {
+      flexDomainCodes: ['4', '9'],
+      flexDomainNames: ['Social Behavior & Kinship', 'Grammar, Deixis & Discourse'],
+      owlClass: 'dul:Collection',
+      semioticLinks: ['sem-tv-pronouns', 'sem-politeness-face']
+    }
+  };
+
+  function getCrosswalkMeta(featureId, area) {
+    const base = AREA_CROSSWALK[area] || {
+      flexDomainCodes: ['3'],
+      flexDomainNames: ['Language & Thought'],
+      owlClass: 'cco:InformationContentEntity',
+      semioticLinks: []
+    };
+    const override = FEATURE_OVERRIDES[featureId] || {};
+    return {
+      flexDomainCodes: [...(override.flexDomainCodes || base.flexDomainCodes)],
+      flexDomainNames: [...(override.flexDomainNames || base.flexDomainNames)],
+      owlClass: override.owlClass || base.owlClass,
+      semioticLinks: [...(override.semioticLinks || base.semioticLinks)]
+    };
+  }
+
+  const ENTITIES = FEATURES.map(([id, name, parentId, walsId, apicsId, area, wiki, description]) => {
+    const crosswalk = getCrosswalkMeta(id, area);
+    return {
+      id,
+      name,
+      kind: 'Linguistic Feature',
+      parentId,
+      walsId,
+      apicsId,
+      area,
+      wikipedia: `https://en.wikipedia.org/wiki/${wiki}`,
+      description,
+      // Non-breaking optional metadata hooks for FLEx DDP semantic domains, mOWL classes & semiotics
+      flexSemanticDomains: crosswalk.flexDomainCodes.map((code, idx) => ({
+        code,
+        name: crosswalk.flexDomainNames[idx] || ''
+      })),
+      mowlOwlClass: crosswalk.owlClass,
+      semioticCrosswalkIds: crosswalk.semioticLinks
+    };
+  });
+
+  function getFeaturesForSemanticDomain(domainCode) {
+    const code = String(domainCode || '').trim();
+    if (!code) return [];
+    return ENTITIES.filter((e) => (e.flexSemanticDomains || []).some((d) => d.code === code));
+  }
+
+  return {
+    ENTITIES,
+    AREA_CROSSWALK,
+    getCrosswalkMeta,
+    getFeaturesForSemanticDomain
+  };
 })();

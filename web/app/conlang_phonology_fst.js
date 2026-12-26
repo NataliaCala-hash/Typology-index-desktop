@@ -1,10 +1,17 @@
 // web/app/conlang_phonology_fst.js
 // File 2 of 5: Phonology, Allophone, Prosody & Boundary FST Layer
 // Applies parser.syntaxConfig.phonotacticsRules + TWOL/SpellRelax rules, matches
-// phonemes/allophones, assigns tone/stress/prosody markers, and detects boundaries.
+// phonemes/allophones, assigns tone/stress/prosody markers, detects boundaries,
+// and evaluates compiled HPSG PHON constraints (syllable template legality,
+// forbidden clusters, harmony, and prosodic/focus prominence).
 
 window.ConlangPhonologyFst = (() => {
   const VOWEL_RE = /[aeiouàáâãäåæèéêëìíîïòóôõöøùúûüəɪʊɛɔɐɶɵʏ]/iu;
+  const SONORANT_RE = /[mnŋɲɳlrɾɽjwʎʋ]/iu;
+  const FRONT_VOWEL_RE = /[eiæøüyɪɛœʏ]/iu;
+  const BACK_VOWEL_RE = /[aouɑɔʊʌɤɯ]/iu;
+  const ATR_PLUS_RE = /[eiou]/iu;
+  const ATR_MINUS_RE = /[ɪɛɔʊaæɑ]/iu;
   const CLAUSE_BOUNDARY_RE = /[.!?…;]+$/;
   const PHRASE_BOUNDARY_RE = /[,:]+$/;
 
@@ -14,6 +21,7 @@ window.ConlangPhonologyFst = (() => {
     if (!Array.isArray(parser.prosodyRules)) parser.prosodyRules = [];
     if (!Array.isArray(parser.twolRules)) parser.twolRules = [];
     if (!Array.isArray(parser.spellrelaxRules)) parser.spellrelaxRules = [];
+    if (!Array.isArray(parser.phonotacticsConstraints)) parser.phonotacticsConstraints = [];
   }
 
   function addPhoneme(parser, spec = {}) {
@@ -160,6 +168,212 @@ window.ConlangPhonologyFst = (() => {
     return matched;
   }
 
+  function compileSyllableTemplate(templateStr) {
+    if (window.HpsgConstraintCompiler?.syllableTemplateToRegex) {
+      return window.HpsgConstraintCompiler.syllableTemplateToRegex(templateStr);
+    }
+    const clean = String(templateStr || '').trim().toUpperCase();
+    if (!clean) return null;
+    const C = '[^aeiouàáâãäåæèéêëìíîïòóôõöøùúûüəɪʊɛɔɐɶɵʏ]';
+    const V = '[aeiouàáâãäåæèéêëìíîïòóôõöøùúûüəɪʊɛɔɐɶɵʏ]';
+    let expr = '';
+    for (let i = 0; i < clean.length; i++) {
+      const ch = clean[i];
+      if (ch === 'C') expr += C;
+      else if (ch === 'V') expr += V;
+      else if (ch === '(') expr += '(?:';
+      else if (ch === ')') expr += ')?';
+      else if (ch === '+' || ch === '?' || ch === '*') expr += ch;
+    }
+    try { return new RegExp(`^${expr}$`, 'iu'); } catch { return null; }
+  }
+
+  function checkVowelHarmony(word, harmonyRule) {
+    const rule = String(harmonyRule || '').toLowerCase();
+    const vowels = [...String(word || '')].filter((ch) => VOWEL_RE.test(ch));
+    if (vowels.length < 2) return true;
+
+    if (/front|back|palatal/.test(rule)) {
+      const hasFront = vowels.some((v) => FRONT_VOWEL_RE.test(v));
+      const hasBack = vowels.some((v) => BACK_VOWEL_RE.test(v));
+      return !(hasFront && hasBack);
+    }
+    if (/atr/.test(rule)) {
+      const hasPlus = vowels.some((v) => ATR_PLUS_RE.test(v));
+      const hasMinus = vowels.some((v) => ATR_MINUS_RE.test(v));
+      return !(hasPlus && hasMinus);
+    }
+    return true;
+  }
+
+  /**
+   * Evaluates compiled HPSG PHON constraints (syllable template legality, onset/coda
+   * restrictions, forbidden clusters/patterns, vowel harmony, and prosodic/focus prominence)
+   * on a single token during analyzeTokenPhonology().
+   */
+  function evaluatePhonotacticHpsgConstraints(parser, tokenPhonology, allTokens = [], idx = 0) {
+    ensurePhonologyState(parser);
+    const violations = [];
+    const satisfiedRules = [];
+    let scoreDelta = 0;
+
+    const surf = String(tokenPhonology?.normalized || tokenPhonology?.raw || '').trim();
+    const sylls = Array.isArray(tokenPhonology?.syllables) && tokenPhonology.syllables.length
+      ? tokenPhonology.syllables
+      : [surf];
+    if (!surf) return { scoreDelta: 0, violations, satisfiedRules };
+
+    // 1. Evaluate compiled HPSG phonotacticsConstraints
+    for (const pr of parser.phonotacticsConstraints || []) {
+      if (pr.enabled === false) continue;
+      const op = String(pr.operator || 'REQUIRE').toUpperCase();
+      const w = Number.isFinite(Number(pr.weight)) ? Number(pr.weight) : 1.5;
+      let ruleFailed = false;
+
+      // 1a. Syllable template legality
+      if (pr.syllableTemplate) {
+        const syllRe = compileSyllableTemplate(pr.syllableTemplate);
+        if (syllRe) {
+          const badSylls = sylls.filter((sy) => !syllRe.test(sy));
+          if (op === 'REQUIRE' && badSylls.length) {
+            ruleFailed = true;
+            scoreDelta -= w;
+            violations.push({
+              constraintId: pr.id,
+              name: pr.name,
+              kind: 'syllable-template',
+              message: `Syllable(s) [${badSylls.join(', ')}] violate template ${pr.syllableTemplate}.`,
+              repairHint: pr.repairHint || ''
+            });
+          }
+        }
+      }
+
+      // 1b. Onset & Coda legality
+      if (pr.onsetConstraint) {
+        for (const sy of sylls) {
+          const onset = sy.split(VOWEL_RE)[0] || '';
+          if (/^c$/i.test(pr.onsetConstraint) && onset.length > 1) {
+            ruleFailed = true;
+            scoreDelta -= w * 0.8;
+            violations.push({
+              constraintId: pr.id,
+              name: pr.name,
+              kind: 'onset',
+              message: `Complex onset "${onset}" in "${sy}" violates onset constraint (${pr.onsetConstraint}).`,
+              repairHint: pr.repairHint || ''
+            });
+          }
+        }
+      }
+
+      if (pr.codaConstraint) {
+        for (const sy of sylls) {
+          const lastCh = sy.slice(-1);
+          if (/sonorant/i.test(pr.codaConstraint) && lastCh && !VOWEL_RE.test(lastCh) && !SONORANT_RE.test(lastCh)) {
+            ruleFailed = true;
+            scoreDelta -= w * 0.8;
+            violations.push({
+              constraintId: pr.id,
+              name: pr.name,
+              kind: 'coda',
+              message: `Non-sonorant coda "${lastCh}" in "${sy}".`,
+              repairHint: pr.repairHint || ''
+            });
+          } else if (/^(none|open|no-coda)$/i.test(pr.codaConstraint) && lastCh && !VOWEL_RE.test(lastCh)) {
+            ruleFailed = true;
+            scoreDelta -= w * 0.8;
+            violations.push({
+              constraintId: pr.id,
+              name: pr.name,
+              kind: 'coda',
+              message: `Closed syllable "${sy}" violates open-syllable coda constraint.`,
+              repairHint: pr.repairHint || ''
+            });
+          }
+        }
+      }
+
+      // 1c. Forbidden clusters / phonotactic regex pattern
+      if (pr.pattern) {
+        let patRe = null;
+        try { patRe = new RegExp(pr.pattern, 'iu'); } catch { patRe = null; }
+        if (patRe) {
+          const matched = patRe.test(surf);
+          if (op === 'FORBID' && matched) {
+            ruleFailed = true;
+            scoreDelta -= w * 1.25;
+            violations.push({
+              constraintId: pr.id,
+              name: pr.name,
+              kind: 'forbidden-cluster',
+              message: `Form "${surf}" matches forbidden phonotactic pattern /${pr.pattern}/.`,
+              repairHint: pr.repairHint || ''
+            });
+          } else if (op === 'REQUIRE' && !matched) {
+            ruleFailed = true;
+            scoreDelta -= w;
+            violations.push({
+              constraintId: pr.id,
+              name: pr.name,
+              kind: 'required-pattern',
+              message: `Form "${surf}" fails required phonotactic pattern /${pr.pattern}/.`,
+              repairHint: pr.repairHint || ''
+            });
+          } else if (op === 'BOOST' && matched) {
+            scoreDelta += w * 0.5;
+          }
+        }
+      }
+
+      // 1d. Vowel harmony
+      if (pr.harmonyRule && !checkVowelHarmony(surf, pr.harmonyRule)) {
+        ruleFailed = true;
+        scoreDelta -= w;
+        violations.push({
+          constraintId: pr.id,
+          name: pr.name,
+          kind: 'harmony',
+          message: `Form "${surf}" violates vowel harmony constraint (${pr.harmonyRule}).`,
+          repairHint: pr.repairHint || ''
+        });
+      }
+
+      if (!ruleFailed) {
+        scoreDelta += 0.25;
+        satisfiedRules.push(pr.id);
+      }
+    }
+
+    // 2. Prosodic / Focus prominence check from HPSG infoStructConstraints
+    const nonPunctTokens = (allTokens || []).filter((t) => !/^[.,!?;:¿¡"“”'‘’()[\]{}…—–-]+$/.test(t));
+    const isInitial = idx === 0;
+    const isFinal = nonPunctTokens.length > 0 && idx === nonPunctTokens.length - 1;
+
+    for (const ir of parser.infoStructConstraints || []) {
+      if (ir.enabled === false || !ir.requiredProsody) continue;
+      const inTargetPos =
+        (ir.position === 'CLAUSE_INITIAL' && isInitial) ||
+        (ir.position === 'CLAUSE_FINAL' && isFinal);
+      if (!inTargetPos) continue;
+
+      const req = String(ir.requiredProsody).toLowerCase();
+      const got = `${tokenPhonology?.prosody || ''} ${tokenPhonology?.stress || ''} ${tokenPhonology?.tone || ''}`.toLowerCase();
+      if (got.includes(req)) {
+        scoreDelta += 0.5;
+        satisfiedRules.push(ir.id);
+      } else {
+        tokenPhonology.prominenceHint = `${ir.role || 'FOCUS'}:${ir.requiredProsody}`;
+      }
+    }
+
+    return {
+      scoreDelta: Number(scoreDelta.toFixed(3)),
+      violations,
+      satisfiedRules
+    };
+  }
+
   function analyzeTokenPhonology(parser, token, allTokens = [], idx = 0) {
     ensurePhonologyState(parser);
     const { normalized, appliedRules } = normalizeSurface(parser, token);
@@ -184,7 +398,7 @@ window.ConlangPhonologyFst = (() => {
       }
     }
 
-    return {
+    const tokenPhonology = {
       raw: token,
       normalized,
       ipa: allophones.length ? allophones.map((a) => a.allophones[0] || a.phoneme).join(' ') : normalized,
@@ -197,7 +411,25 @@ window.ConlangPhonologyFst = (() => {
       clauseBoundary: CLAUSE_BOUNDARY_RE.test(nextTok),
       phraseBoundary: PHRASE_BOUNDARY_RE.test(nextTok)
     };
+
+    const hpsgPhonEval = evaluatePhonotacticHpsgConstraints(parser, tokenPhonology, allTokens, idx);
+    tokenPhonology.phonotacticScore = hpsgPhonEval.scoreDelta;
+    tokenPhonology.phonotacticViolations = hpsgPhonEval.violations;
+    tokenPhonology.satisfiedPhonConstraints = hpsgPhonEval.satisfiedRules;
+
+    return tokenPhonology;
   }
 
-  return { ensurePhonologyState, addPhoneme, addProsodyRule, addTwolRule, addSpellrelaxRule, normalizeSurface, segmentSyllables, matchAllophones, analyzeTokenPhonology };
+  return {
+    ensurePhonologyState,
+    addPhoneme,
+    addProsodyRule,
+    addTwolRule,
+    addSpellrelaxRule,
+    normalizeSurface,
+    segmentSyllables,
+    matchAllophones,
+    evaluatePhonotacticHpsgConstraints,
+    analyzeTokenPhonology
+  };
 })();

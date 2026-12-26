@@ -1,10 +1,12 @@
 // web/app/studio_worldbuilding.js
 // Comprehensive Worldbuilding Studio: Overview & Cosmology, Visual Cartography & Map Creator,
 // Polities & Factions (Linked to Conlangs), Historical Timeline, Gazetteer & Biomes,
-// Culture & Institutions, Social Norms & Semiotics Catalog Integration, and Lore Documents.
+// Culture & Institutions, Social Norms & Semiotics Catalog Integration, Lore Documents,
+// and World Tables / Spreadsheets (with LaTeX export, no Language Page apply controls).
 window.StudioWorldbuilding = (() => {
   let activeWorldId = null;
   let activeTab = 'overview';
+  let activeSpreadsheetId = null;
 
   function ensureWorldShape(w) {
     if (!w || typeof w !== 'object') return w;
@@ -22,7 +24,32 @@ window.StudioWorldbuilding = (() => {
     if (!Array.isArray(w.cultures)) w.cultures = [];
     if (!Array.isArray(w.socialSemiotics)) w.socialSemiotics = [];
     if (!Array.isArray(w.documents)) w.documents = [];
+    if (!Array.isArray(w.spreadsheets)) w.spreadsheets = [];
+    if (window.StudioOffice?.ensureWorkspaceBinder) {
+      window.StudioOffice.ensureWorkspaceBinder(w);
+    } else if (!w.binder || typeof w.binder !== 'object') {
+      w.binder = { tags: [], itemTags: {} };
+    }
     return w;
+  }
+
+  function syncActiveSpreadsheetId(world) {
+    if (!Array.isArray(world?.spreadsheets) || !world.spreadsheets.length) {
+      activeSpreadsheetId = null;
+      return;
+    }
+    if (!activeSpreadsheetId || !world.spreadsheets.some((s) => s.id === activeSpreadsheetId)) {
+      activeSpreadsheetId = world.spreadsheets[0].id;
+    }
+  }
+
+  function syncWorldBinderUi(container, world) {
+    const tagPill = container.querySelector('#wb-btag-count');
+    if (tagPill) tagPill.textContent = `${world.binder?.tags?.length || 0} Binder Tags`;
+    const docTab = container.querySelector('[data-wtab="documents"]');
+    if (docTab) docTab.textContent = `📜 Lore & Encyclopedia Docs (${(world.documents || []).length})`;
+    const sheetTab = container.querySelector('[data-wtab="spreadsheets"]');
+    if (sheetTab) sheetTab.textContent = `📊 World Tables & LaTeX (${(world.spreadsheets || []).length})`;
   }
 
   function render(container) {
@@ -84,7 +111,8 @@ window.StudioWorldbuilding = (() => {
               manifestation: 'Classical High Valenic is mandatory in courts, treaties, and river-lock decrees, while regional vernaculars are spoken in markets.'
             }
           ],
-          documents: []
+          documents: [],
+          spreadsheets: []
         })
       );
       StudioStore.saveNow();
@@ -94,6 +122,7 @@ window.StudioWorldbuilding = (() => {
       activeWorldId = store.worlds[0].id;
     }
     const world = ensureWorldShape(store.worlds.find((w) => w.id === activeWorldId));
+    syncActiveSpreadsheetId(world);
 
     const badge = document.getElementById('badge-worlds');
     if (badge) badge.textContent = store.worlds.length;
@@ -108,7 +137,10 @@ window.StudioWorldbuilding = (() => {
           <button type="button" class="btn" id="wb-new-world">+ New World</button>
           <button type="button" class="btn secondary" id="wb-save-world">Save World</button>
         </div>
-        ${store.worlds.length > 1 ? `<button type="button" class="btn danger" id="wb-del-world">Delete World</button>` : ''}
+        <div class="row" style="gap:8px;">
+          <span class="pill" id="wb-btag-count">${world.binder?.tags?.length || 0} Binder Tags</span>
+          ${store.worlds.length > 1 ? `<button type="button" class="btn danger" id="wb-del-world">Delete World</button>` : ''}
+        </div>
       </div>
 
       <div class="subtabs">
@@ -120,7 +152,8 @@ window.StudioWorldbuilding = (() => {
           ['gazetteer', `🧭 Geography & Gazetteer (${world.gazetteer.length})`],
           ['cultures', `🏛️ Culture & Institutions (${world.cultures.length})`],
           ['semiotics', `🎭 Social Norms & Semiotics (${world.socialSemiotics.length})`],
-          ['documents', '📜 Lore & Encyclopedia Docs']
+          ['documents', `📜 Lore & Encyclopedia Docs (${world.documents.length})`],
+          ['spreadsheets', `📊 World Tables & LaTeX (${world.spreadsheets.length})`]
         ]
           .map(([k, lbl]) => `<button type="button" class="subtab-btn ${activeTab === k ? 'active' : ''}" data-wtab="${k}">${lbl}</button>`)
           .join('')}
@@ -131,6 +164,7 @@ window.StudioWorldbuilding = (() => {
 
     container.querySelector('#wb-world-sel').onchange = (e) => {
       activeWorldId = e.target.value;
+      activeSpreadsheetId = null;
       render(container);
     };
     container.querySelector('#wb-world-name').oninput = (e) => {
@@ -147,6 +181,7 @@ window.StudioWorldbuilding = (() => {
       });
       store.worlds.unshift(nw);
       activeWorldId = nw.id;
+      activeSpreadsheetId = null;
       StudioStore.saveNow();
       render(container);
     };
@@ -155,6 +190,7 @@ window.StudioWorldbuilding = (() => {
       delBtn.onclick = () => {
         store.worlds = store.worlds.filter((w) => w.id !== world.id);
         activeWorldId = store.worlds[0].id;
+        activeSpreadsheetId = null;
         StudioStore.saveNow();
         render(container);
       };
@@ -414,7 +450,6 @@ window.StudioWorldbuilding = (() => {
       body.querySelectorAll('.cul-notes').forEach((el) => (el.oninput = () => { world.cultures[Number(el.dataset.i)].notes = el.value; StudioStore.commit(); }));
       body.querySelectorAll('.cul-del').forEach((btn) => (btn.onclick = () => { world.cultures.splice(Number(btn.dataset.i), 1); StudioStore.saveNow(); render(container); }));
     } else if (activeTab === 'semiotics') {
-      // ==================== SOCIAL NORMS, CULTURAL BEHAVIORS & SEMIOTICS ====================
       const semCatalog = KnowledgeCatalog.BUILTIN_ENTITIES.filter((e) => e.kind === 'Social Norm & Semiotics');
       const areas = ['All Domains', ...new Set(semCatalog.map((s) => s.area).filter(Boolean))];
       let areaFilter = 'All Domains';
@@ -422,7 +457,6 @@ window.StudioWorldbuilding = (() => {
 
       body.innerHTML = `
         <div class="grid-2">
-          <!-- Left: Knowledge Catalog Browser for Social Norms, Cultural Behaviors & Semiotics -->
           <div class="card" style="max-height:74vh;overflow:auto;">
             <h3 style="margin-top:0;">🎭 Social Norms, Cultural Behaviors & Semiotics Catalog</h3>
             <div class="row" style="margin-bottom:10px;">
@@ -432,7 +466,6 @@ window.StudioWorldbuilding = (() => {
             <div id="wbs-catalog-list"></div>
           </div>
 
-          <!-- Right: World-Specific Social Norms & Semiotic Regimes -->
           <div class="card" style="max-height:74vh;overflow:auto;">
             <div class="row" style="justify-content:space-between;margin-bottom:8px;">
               <h3 style="margin:0;">${world.name} — Active Norms & Semiotic Systems (${world.socialSemiotics.length})</h3>
@@ -545,7 +578,33 @@ window.StudioWorldbuilding = (() => {
       drawSemCatalog();
       drawSemAssigned();
     } else if (activeTab === 'documents') {
-      StudioOffice.renderWordEditor(body, world);
+      StudioOffice.renderWordEditor?.(body, world, {
+        workspaceLabel: world.name,
+        workspaceKind: 'worldbuilding',
+        allowLanguagePageApply: false,
+        onBinderChanged: () => {
+          syncWorldBinderUi(container, world);
+          StudioStore.commit();
+        }
+      });
+    } else if (activeTab === 'spreadsheets') {
+      syncActiveSpreadsheetId(world);
+      StudioOffice.renderExcelEditor?.(body, world, activeSpreadsheetId, {
+        workspaceLabel: world.name,
+        workspaceKind: 'worldbuilding',
+        allowLanguagePageApply: false,
+        onBinderChanged: () => {
+          const sel = body.querySelector('#so-sh-sel');
+          if (sel?.value) activeSpreadsheetId = sel.value;
+          syncWorldBinderUi(container, world);
+          StudioStore.commit();
+        }
+      });
+      const sel = body.querySelector('#so-sh-sel');
+      if (sel) {
+        if (sel.value) activeSpreadsheetId = sel.value;
+        sel.addEventListener('change', (e) => { activeSpreadsheetId = e.target.value; });
+      }
     }
   }
 

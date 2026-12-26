@@ -1,13 +1,22 @@
 // web/app/studio_conlang.js
-// Unified Conlang Studio Shell:
-// - Shares SharedLanguageStudioCore.SHARED_TABS with StudioLanguageWorkspace
+// Unified Conlang Studio Shell with FLEx Dictionary, Interlinear/Concordance,
+// and Visual Syntax & LaTeX Subtabs:
+// - Preserves SharedLanguageStudioCore.SHARED_TABS with StudioConlang
+// - Adds additive FLEx subtabs ('flex-dict' and 'interlinear') and 'visual-syntax'
+//   (VisualSyntaxStudio for scopeKey: conlang:<id>) inside the Lexicon & Parser tabs
+// - Syncs compiled HPSG constraints into cl.parserState and persists cl.syntaxDocuments
 // - Persists cl.parserCode / cl.languageCode via LanguageWorkspaceAiBridge
 // - Syncs grammarConfig, Word2Vec text/parallel corpora, FST/RRG parser, mOWL & AI Agent
+// - Passes allowLanguagePageApply: true to StudioOffice Word/Excel editors & syncs activeSpreadsheetId
 window.StudioConlang = (() => {
   let activeConlangId = null;
   let activeTab = 'overview';
+  let activeLexSubTab = 'lexicon'; // 'lexicon' | 'flex-dict'
+  let activeParserSubTab = 'parser'; // 'parser' | 'visual-syntax' | 'interlinear'
   let activeSpreadsheetId = null;
   let activePresId = null;
+  let pendingVisualDoc = null;
+  let activeSyntaxCtrl = null;
 
   function escapeHtml(str) {
     return String(str ?? '')
@@ -28,6 +37,7 @@ window.StudioConlang = (() => {
       familyCode: 'Constructed / A Priori',
       description: '',
       lexicon: [],
+      syntaxDocuments: [],
       grammarConfig: {
         wordOrder: 'SVO',
         syllableTemplate: '(C)(C)V(C)',
@@ -40,6 +50,12 @@ window.StudioConlang = (() => {
       parallelCorpus: [],
       textCorpusLines: [],
       asrTextGrids: [],
+      interlinearTexts: [],
+      stemNameRegistry: [],
+      sendReceiveLog: [],
+      dictionaryConfig: window.FlexDictionaryCore?.DEFAULT_DICTIONARY_CONFIG
+        ? { ...window.FlexDictionaryCore.DEFAULT_DICTIONARY_CONFIG }
+        : { layoutMode: 'lexeme', analysisLang: 'en', vernacularWs: 'vern' },
       word2vec: { langKey: code, dim: 32, window: 2, vectors: {}, trainedTexts: 0, trainedPairs: 0, updatedAt: null },
       pendingAiProposals: [],
       practiceHistory: [],
@@ -48,14 +64,27 @@ window.StudioConlang = (() => {
       documents: [],
       spreadsheets: [],
       notebooks: [],
-      presentations: []
+      presentations: [],
+      binder: { tags: [], itemTags: {} },
+      languagePage: {
+        title: `Conlang ${index} — Language Page`,
+        summary: '',
+        body: '',
+        appliedDocIds: [],
+        appliedSpreadsheetIds: [],
+        referencedSourceIds: [],
+        catalogItemId: '',
+        submittedAt: ''
+      }
     };
     window.SharedLanguageStudioCore?.ensureConfig?.(cl);
+    window.FlexDictionaryCore?.ensureTargetState?.(cl);
     return cl;
   }
 
   function ensureConlangShape(cl) {
     window.SharedLanguageStudioCore?.ensureConfig?.(cl);
+    window.FlexDictionaryCore?.ensureTargetState?.(cl);
     if (window.LanguageWorkspaceAiBridge?.ensureConlangCode) {
       window.LanguageWorkspaceAiBridge.ensureConlangCode(cl);
     } else if (!cl.parserCode) {
@@ -63,12 +92,28 @@ window.StudioConlang = (() => {
       cl.languageCode = cl.parserCode;
     }
     if (!Array.isArray(cl.lexicon)) cl.lexicon = [];
+    if (!Array.isArray(cl.syntaxDocuments)) cl.syntaxDocuments = [];
     if (!Array.isArray(cl.pendingAiProposals)) cl.pendingAiProposals = [];
     if (!Array.isArray(cl.practiceHistory)) cl.practiceHistory = [];
     if (!Array.isArray(cl.documents)) cl.documents = [];
     if (!Array.isArray(cl.spreadsheets)) cl.spreadsheets = [];
     if (!Array.isArray(cl.notebooks)) cl.notebooks = [];
     if (!Array.isArray(cl.presentations)) cl.presentations = [];
+    if (!cl.languagePage || typeof cl.languagePage !== 'object') {
+      cl.languagePage = {
+        title: `${cl.name || 'Conlang'} — Language Page`,
+        summary: cl.description || '',
+        body: '',
+        appliedDocIds: [],
+        appliedSpreadsheetIds: [],
+        referencedSourceIds: [],
+        catalogItemId: '',
+        submittedAt: ''
+      };
+    }
+    if (!Array.isArray(cl.languagePage.appliedDocIds)) cl.languagePage.appliedDocIds = [];
+    if (!Array.isArray(cl.languagePage.appliedSpreadsheetIds)) cl.languagePage.appliedSpreadsheetIds = [];
+    if (!Array.isArray(cl.languagePage.referencedSourceIds)) cl.languagePage.referencedSourceIds = [];
     if (window.StudioOffice?.ensureWorkspaceBinder) {
       window.StudioOffice.ensureWorkspaceBinder(cl);
     }
@@ -100,6 +145,9 @@ window.StudioConlang = (() => {
       (!parser.lexicon || parser.lexicon.length === 0) &&
       (cl.parserState.lexicon?.length ||
         cl.parserState.hpsgAvmConstraints?.length ||
+        cl.parserState.phonotacticsConstraints?.length ||
+        cl.parserState.infoStructConstraints?.length ||
+        cl.parserState.syntaxDocuments?.length ||
         cl.parserState.rrgPatterns?.length ||
         cl.parserState.corpusTexts?.length)
     ) {
@@ -122,6 +170,12 @@ window.StudioConlang = (() => {
         scopeKey,
         weight: parser.mowlInfluence?.weight ?? 1.35
       };
+      if (!Array.isArray(parser.syntaxDocuments)) parser.syntaxDocuments = [];
+      if (!cl.syntaxDocuments.length && parser.syntaxDocuments.length) {
+        cl.syntaxDocuments = JSON.parse(JSON.stringify(parser.syntaxDocuments));
+      } else if (cl.syntaxDocuments.length && !parser.syntaxDocuments.length) {
+        parser.syntaxDocuments = JSON.parse(JSON.stringify(cl.syntaxDocuments));
+      }
       if (cl.word2vec?.vectors && Object.keys(cl.word2vec.vectors).length) {
         parser.embeddings = {
           ...(parser.embeddings || {}),
@@ -143,6 +197,9 @@ window.StudioConlang = (() => {
     parser.languageCode = cl.parserCode;
     parser.parserCode = cl.parserCode;
     parser.mowlInfluence = { ...(parser.mowlInfluence || {}), scopeKey };
+    if (Array.isArray(cl.syntaxDocuments)) {
+      parser.syntaxDocuments = JSON.parse(JSON.stringify(cl.syntaxDocuments));
+    }
     cl.parserState = parser;
     if (window.ConlangParserCore?.setParserForConlang) {
       window.ConlangParserCore.setParserForConlang(cl.id, parser);
@@ -153,7 +210,22 @@ window.StudioConlang = (() => {
     window.StudioStore?.commit?.();
   }
 
+  function syncActiveSpreadsheetId(cl) {
+    if (!Array.isArray(cl.spreadsheets) || !cl.spreadsheets.length) {
+      activeSpreadsheetId = null;
+      return;
+    }
+    if (!activeSpreadsheetId || !cl.spreadsheets.some((s) => s.id === activeSpreadsheetId)) {
+      activeSpreadsheetId = cl.spreadsheets[0].id;
+    }
+  }
+
   function render(container) {
+    if (activeSyntaxCtrl) {
+      activeSyntaxCtrl.destroy?.();
+      activeSyntaxCtrl = null;
+    }
+
     const store = window.StudioStore?.get?.() || {};
     if (!Array.isArray(store.conlangs)) store.conlangs = [];
     if (!store.conlangs.length) store.conlangs.push(createDefaultConlang(1));
@@ -164,6 +236,7 @@ window.StudioConlang = (() => {
 
     const cl = store.conlangs.find((c) => c.id === activeConlangId);
     ensureConlangShape(cl);
+    syncActiveSpreadsheetId(cl);
     const parser = ensureConlangParser(cl);
     const scopeKey = window.MowlCorpusStore?.makeScopeKey?.('conlang', cl.id) || `conlang:${cl.id}`;
     const shared = window.SharedLanguageStudioCore;
@@ -195,6 +268,7 @@ window.StudioConlang = (() => {
           <div class="row" style="gap:6px;">
             <span class="pill">Code: ${escapeHtml(cl.parserCode)}</span>
             <span class="pill">Scope: ${escapeHtml(scopeKey)}</span>
+            <span class="pill" id="cl-btag-count">🏷️ ${cl.binder?.tags?.length || 0} Tags</span>
             <button type="button" class="btn" id="cl-new">+ New Conlang</button>
             <button type="button" class="btn secondary" id="cl-save">Save</button>
           </div>
@@ -243,6 +317,7 @@ window.StudioConlang = (() => {
       const nextCl = createDefaultConlang(store.conlangs.length + 1);
       store.conlangs.unshift(nextCl);
       activeConlangId = nextCl.id;
+      activeSpreadsheetId = null;
       ensureConlangParser(nextCl);
       window.StudioStore?.saveNow?.();
       render(container);
@@ -265,6 +340,10 @@ window.StudioConlang = (() => {
 
   function renderTabBody(body, outerContainer, cl, parser, scopeKey) {
     if (!body) return;
+    if (activeSyntaxCtrl) {
+      activeSyntaxCtrl.destroy?.();
+      activeSyntaxCtrl = null;
+    }
     const shared = window.SharedLanguageStudioCore;
 
     if (activeTab === 'overview') {
@@ -317,17 +396,49 @@ window.StudioConlang = (() => {
     }
 
     if (activeTab === 'lexicon') {
-      if (window.ConlangLexiconUI?.render) {
-        window.ConlangLexiconUI.render(body, cl, {
-          ensureParser: () => ensureConlangParser(cl),
-          persistParser: (_c, p) => persistConlangParser(cl, p),
-          onLexiconChanged: () => {
-            shared?.trainWord2Vec?.(cl, parser);
-            persistConlangParser(cl, parser);
-          }
-        });
+      body.innerHTML = `
+        <div class="subtabs" style="margin-bottom:8px;">
+          <button type="button" class="subtab-btn ${activeLexSubTab === 'lexicon' ? 'active' : ''}" data-lsub="lexicon">📖 Lexicon & Variants</button>
+          <button type="button" class="subtab-btn ${activeLexSubTab === 'flex-dict' ? 'active' : ''}" data-lsub="flex-dict">📘 FLEx Dictionary & Reversals</button>
+        </div>
+        <div id="cl-lex-sub-body"></div>
+      `;
+      body.querySelectorAll('[data-lsub]').forEach((btn) => {
+        btn.onclick = () => {
+          activeLexSubTab = btn.dataset.lsub;
+          renderTabBody(body, outerContainer, cl, parser, scopeKey);
+        };
+      });
+      const subHost = body.querySelector('#cl-lex-sub-body');
+      const callbacks = {
+        ensureParser: () => ensureConlangParser(cl),
+        persistParser: (_c, p) => persistConlangParser(cl, p),
+        onOpenVisualSyntax: (doc) => {
+          pendingVisualDoc = doc;
+          activeTab = 'parser';
+          activeParserSubTab = 'visual-syntax';
+          render(outerContainer);
+        },
+        onOpenBulkEdit: () => {
+          activeLexSubTab = 'flex-dict';
+          renderTabBody(body, outerContainer, cl, parser, scopeKey);
+        },
+        onOpenReversal: () => {
+          activeLexSubTab = 'flex-dict';
+          renderTabBody(body, outerContainer, cl, parser, scopeKey);
+        },
+        onLexiconChanged: () => {
+          shared?.trainWord2Vec?.(cl, parser);
+          persistConlangParser(cl, parser);
+        },
+        onChanged: () => persistConlangParser(cl, parser)
+      };
+      if (activeLexSubTab === 'flex-dict' && window.FlexDictionaryUI?.render) {
+        window.FlexDictionaryUI.render(subHost, cl, callbacks);
+      } else if (window.ConlangLexiconUI?.render) {
+        window.ConlangLexiconUI.render(subHost, cl, callbacks);
       } else {
-        body.innerHTML = `<div class="card"><p style="color:var(--muted);">ConlangLexiconUI is not loaded.</p></div>`;
+        subHost.innerHTML = `<div class="card"><p style="color:var(--muted);">ConlangLexiconUI is not loaded.</p></div>`;
       }
       return;
     }
@@ -336,19 +447,78 @@ window.StudioConlang = (() => {
       body.innerHTML = `<div id="cl-gram-cfg"></div><div id="cl-gram-parser"></div>`;
       shared?.renderConfigEditor?.(body.querySelector('#cl-gram-cfg'), cl, parser, scopeKey, () => persistConlangParser(cl, parser));
       window.ConlangParserUI?.render?.(body.querySelector('#cl-gram-parser'), cl, {
+        workspaceType: 'conlang',
+        scopeKey,
         ensureParser: () => ensureConlangParser(cl),
         persistParser: (_c, p) => persistConlangParser(cl, p),
-        onParserChanged: () => persistConlangParser(cl, parser)
+        onParserChanged: () => persistConlangParser(cl, parser),
+        onOpenReversal: () => {
+          activeTab = 'lexicon';
+          activeLexSubTab = 'flex-dict';
+          render(outerContainer);
+        }
       });
       return;
     }
 
     if (activeTab === 'parser') {
-      window.ConlangParserUI?.render?.(body, cl, {
-        ensureParser: () => ensureConlangParser(cl),
-        persistParser: (_c, p) => persistConlangParser(cl, p),
-        onParserChanged: () => persistConlangParser(cl, parser)
+      body.innerHTML = `
+        <div class="subtabs" style="margin-bottom:8px;">
+          <button type="button" class="subtab-btn ${activeParserSubTab === 'parser' ? 'active' : ''}" data-psub="parser">⚙️ FST + RRG Parser</button>
+          <button type="button" class="subtab-btn ${activeParserSubTab === 'visual-syntax' ? 'active' : ''}" data-psub="visual-syntax">🌳 Visual Syntax & LaTeX (${(cl.syntaxDocuments || []).length})</button>
+          <button type="button" class="subtab-btn ${activeParserSubTab === 'interlinear' ? 'active' : ''}" data-psub="interlinear">📜 Interlinear Texts & Concordance</button>
+        </div>
+        <div id="cl-parser-sub-body"></div>
+      `;
+      body.querySelectorAll('[data-psub]').forEach((btn) => {
+        btn.onclick = () => {
+          activeParserSubTab = btn.dataset.psub;
+          renderTabBody(body, outerContainer, cl, parser, scopeKey);
+        };
       });
+      const subHost = body.querySelector('#cl-parser-sub-body');
+
+      if (activeParserSubTab === 'visual-syntax') {
+        if (window.VisualSyntaxStudio?.render) {
+          const docToLoad = pendingVisualDoc;
+          pendingVisualDoc = null;
+          activeSyntaxCtrl = window.VisualSyntaxStudio.render(subHost, {
+            workspaceType: 'conlang',
+            scopeKey,
+            targetObject: cl,
+            parser,
+            initialDoc: docToLoad || undefined,
+            onConstraintCompiled: () => {
+              persistConlangParser(cl, parser);
+              window.StudioStore?.saveNow?.();
+            },
+            onSave: () => {
+              persistConlangParser(cl, parser);
+            }
+          });
+        } else {
+          subHost.innerHTML = `<div class="card"><p style="color:var(--muted);">VisualSyntaxStudio is not loaded.</p></div>`;
+        }
+      } else if (activeParserSubTab === 'interlinear' && window.FlexDictionaryUI?.render) {
+        window.FlexDictionaryUI.render(subHost, cl, {
+          ensureParser: () => ensureConlangParser(cl),
+          persistParser: (_c, p) => persistConlangParser(cl, p),
+          onChanged: () => persistConlangParser(cl, parser)
+        });
+      } else {
+        window.ConlangParserUI?.render?.(subHost, cl, {
+          workspaceType: 'conlang',
+          scopeKey,
+          ensureParser: () => ensureConlangParser(cl),
+          persistParser: (_c, p) => persistConlangParser(cl, p),
+          onParserChanged: () => persistConlangParser(cl, parser),
+          onOpenReversal: () => {
+            activeTab = 'lexicon';
+            activeLexSubTab = 'flex-dict';
+            render(outerContainer);
+          }
+        });
+      }
       return;
     }
 
@@ -387,6 +557,7 @@ window.StudioConlang = (() => {
         parser,
         langCode: cl.parserCode,
         ttlBody: window.StudioOnto?.exportTurtle?.() || '',
+        alignments: cl._lastAlignments || [],
         onChanged: () => persistConlangParser(cl, parser)
       });
       shared?.renderCorporaAndTranslator?.(body.querySelector('#cl-prac-tr'), cl, parser, scopeKey, () => persistConlangParser(cl, parser));
@@ -397,15 +568,53 @@ window.StudioConlang = (() => {
       window.ConlangAiStudioUI?.renderAiAgentTab?.(body, outerContainer, cl, parser, {
         persistParser: (_c, p) => persistConlangParser(cl, p),
         onParserChanged: () => persistConlangParser(cl, parser),
-        onLexiconChanged: () => persistConlangParser(cl, parser)
+        onLexiconChanged: () => persistConlangParser(cl, parser),
+        onInspectConstraint: (doc) => {
+          pendingVisualDoc = doc;
+          activeTab = 'parser';
+          activeParserSubTab = 'visual-syntax';
+          render(outerContainer);
+        }
       });
       return;
     }
 
     if (activeTab === 'docs') {
       body.innerHTML = `<div id="cl-docs-word"></div><div id="cl-docs-excel"></div>`;
-      window.StudioOffice?.renderWordEditor?.(body.querySelector('#cl-docs-word'), cl, { workspaceLabel: cl.name });
-      window.StudioOffice?.renderExcelEditor?.(body.querySelector('#cl-docs-excel'), cl, activeSpreadsheetId);
+      const wordHost = body.querySelector('#cl-docs-word');
+      const excelHost = body.querySelector('#cl-docs-excel');
+
+      const updateBinderBadge = () => {
+        const tagPill = outerContainer.querySelector('#cl-btag-count');
+        if (tagPill) tagPill.textContent = `🏷️ ${cl.binder?.tags?.length || 0} Tags`;
+      };
+
+      window.StudioOffice?.renderWordEditor?.(wordHost, cl, {
+        workspaceLabel: cl.name,
+        workspaceKind: 'conlang',
+        allowLanguagePageApply: true,
+        onBinderChanged: updateBinderBadge
+      });
+
+      syncActiveSpreadsheetId(cl);
+      window.StudioOffice?.renderExcelEditor?.(excelHost, cl, activeSpreadsheetId, {
+        workspaceLabel: cl.name,
+        workspaceKind: 'conlang',
+        allowLanguagePageApply: true,
+        onBinderChanged: () => {
+          const sel = excelHost.querySelector('#so-sh-sel');
+          if (sel?.value) activeSpreadsheetId = sel.value;
+          updateBinderBadge();
+        }
+      });
+
+      const shSel = excelHost.querySelector('#so-sh-sel');
+      if (shSel) {
+        if (shSel.value) activeSpreadsheetId = shSel.value;
+        shSel.addEventListener('change', (e) => {
+          activeSpreadsheetId = e.target.value;
+        });
+      }
     }
   }
 

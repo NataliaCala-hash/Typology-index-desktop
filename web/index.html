@@ -522,7 +522,7 @@
     </div>
 
     <div style="margin-top:auto;font-size:11px;color:#94a3b8;padding:8px;">
-      <div id="save-status">🟢 Disk Sync: Ready</div>
+      <div id="disk-sync-status">🟢 Disk Sync: Ready</div>
       <div id="r-status">📊 R / RStudio: Checking...</div>
     </div>
   </aside>
@@ -549,10 +549,17 @@
     <main id="workspace-view"></main>
   </div>
 
-  <!-- Core Store, Type Theory, LaTeX & Runtimes -->
+  <!-- Core Store, Type Theory, Visual Syntax Creator (7 Formalisms), LaTeX, Office Bridge & Runtimes -->
   <script src="app/studio_store.js"></script>
   <script src="app/type_theory_engine.js"></script>
+  <script src="app/visual_syntax_schema.js"></script>
+  <script src="app/visual_syntax_canvas.js"></script>
+  <script src="app/visual_syntax_inspector.js"></script>
+  <script src="app/syntax_latex_exporter.js"></script>
+  <script src="app/hpsg_constraint_compiler.js"></script>
+  <script src="app/visual_syntax_studio.js"></script>
   <script src="app/studio_latex.js"></script>
+  <script src="app/office_latex_bridge.js"></script>
   <script src="app/visual_tree_studio.js"></script>
   <script src="app/code_runner.js"></script>
   <script src="app/pdf_reader.js"></script>
@@ -583,17 +590,19 @@
   <script src="app/font_forge_compiler.js"></script>
   <script src="app/conlang_font_studio.js"></script>
 
-  <!-- Multi-Level Conlang Parser (5-File FST + Phonology + Morph/Lexicon + Pragmatics/Grammar + UI) -->
+  <!-- FLEx Headless Core & Multi-Level Conlang Parser -->
+  <script src="app/flex_dictionary_core.js"></script>
   <script src="app/conlang_parser_core.js"></script>
   <script src="app/conlang_phonology_fst.js"></script>
   <script src="app/conlang_morph_lexicon_fst.js"></script>
   <script src="app/conlang_pragmatics_grammar_fst.js"></script>
   <script src="app/conlang_parser_ui.js"></script>
 
-  <!-- Shared Language Studio Core, Evolution, Lexicon & AI Agent / Bridge Layer -->
+  <!-- Shared Language Studio Core, Evolution, Lexicon, FLEx UI & AI Agent / Bridge Layer -->
   <script src="app/shared_language_studio_core.js"></script>
   <script src="app/conlang_evolution_studio.js"></script>
   <script src="app/conlang_lexicon_ui.js"></script>
+  <script src="app/flex_dictionary_ui.js"></script>
   <script src="app/ai_agent_bridge.js"></script>
   <script src="app/ai_agent_ui.js"></script>
   <script src="app/conlang_ai_bridge.js"></script>
@@ -629,4 +638,3 @@
   <script src="app/studio_app.js"></script>
 </body>
 </html>
-```[cite: 36]

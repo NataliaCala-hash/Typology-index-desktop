@@ -8,10 +8,10 @@ window.MowlWorkspaceBridges = (() => {
 
   function escapeHtml(str) {
     return String(str ?? '')
-      .replace(/&/g, '&')
-      .replace(/</g, '<')
-      .replace(/>/g, '>')
-      .replace(/"/g, '"');
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
   }
 
   function getActiveSubTab(scopeKey) {
@@ -25,7 +25,8 @@ window.MowlWorkspaceBridges = (() => {
   /**
    * Appends a 4-tier morphosyntactic + mOWL ontological LaTeX gloss block into
    * the first (or newly created) document of any StudioOffice-compatible workspace
-   * (Research Project, Conlang, or Language Page).
+   * (Research Project, Conlang, or Language Page) while keeping multi-page `pages`
+   * authoritative and compatible with StudioOffice.
    */
   function insertOntoGlossIntoDocument(ownerObj, latexGloss, titleHint = 'mOWL Ontological Gloss') {
     if (!ownerObj || !latexGloss) return false;
@@ -43,7 +44,8 @@ window.MowlWorkspaceBridges = (() => {
 
     const doc = ownerObj.documents[0];
     if (!Array.isArray(doc.pages) || !doc.pages.length) {
-      doc.pages = [{ id: `pg-${Date.now()}`, title: 'Page 1', html: doc.htmlContent || '' }];
+      const seedHtml = doc.htmlContent || doc.body || '';
+      doc.pages = [{ id: `pg-${Date.now()}`, title: 'Page 1', html: seedHtml }];
     }
 
     const blockHtml = `
@@ -51,7 +53,8 @@ window.MowlWorkspaceBridges = (() => {
       <pre data-raw-latex="${escapeHtml(latexGloss)}" style="background:var(--th-bg);color:var(--text);padding:8px;border-left:3px solid #8b5cf6;font-family:monospace;white-space:pre-wrap;">${escapeHtml(latexGloss)}</pre>
     `;
 
-    doc.pages[doc.pages.length - 1].html = `${doc.pages[doc.pages.length - 1].html || ''}\n${blockHtml}`;
+    const lastPage = doc.pages[doc.pages.length - 1];
+    lastPage.html = `${lastPage.html || ''}\n${blockHtml}`;
     window.StudioStore?.saveNow?.();
     return true;
   }
@@ -188,7 +191,7 @@ window.MowlWorkspaceBridges = (() => {
             <div style="font-size:11.5px;color:var(--muted);">${escapeHtml(subtitle)}</div>
           </div>
           <div class="row" style="gap:6px;">
-            <button type="button" class="btn ${activeView === 'train' ? '' : 'ghost'}" data-mbview="train">⚡ Train & Parse</button>
+            <button type="button" class="btn ${activeView === 'train' ? '' : 'ghost'}" data-mbview="train">⚡ Train &amp; Parse</button>
             <button type="button" class="btn ${activeView === 'annotate' ? '' : 'ghost'}" data-mbview="annotate">🏷️ Manual Annotator (${corpus?.sentences?.length || 0})</button>
           </div>
         </div>

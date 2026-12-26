@@ -1,5 +1,8 @@
 // web/app/conlang_ai_studio_ui.js
 // Split UI module for StudioConlang's AI Tutor, Agent, Proposals & Natural-Language Trainer.
+// Displays active HPSG guardrail counts in the header, renders guardrail pass/violation
+// details in both #ai-qa-result and #nat-run outputs, and provides a one-click
+// "Inspect Violated Constraint in Visual Syntax Creator" link.
 
 window.ConlangAiStudioUI = (() => {
   const historyByScope = new Map();
@@ -16,9 +19,155 @@ window.ConlangAiStudioUI = (() => {
   }
 
   function getHistory(scopeKey) {
-    const k = scopeKey || 'default';
+    const k = keyOrDefault(scopeKey);
     if (!historyByScope.has(k)) historyByScope.set(k, []);
     return historyByScope.get(k);
+  }
+
+  function keyOrDefault(k) {
+    return k || 'default';
+  }
+
+  function getActiveGuardrailCounts(parser) {
+    const gram = (parser?.hpsgAvmConstraints || []).filter((c) => c.enabled !== false).length;
+    const phon = (parser?.phonotacticsConstraints || []).filter((c) => c.enabled !== false).length;
+    const info = (parser?.infoStructConstraints || []).filter((c) => c.enabled !== false).length;
+    return {
+      grammar: gram,
+      phonotactics: phon,
+      infoStructure: info,
+      total: gram + phon + info
+    };
+  }
+
+  function findConstraintById(parser, constraintId, domain) {
+    if (!parser || !constraintId) return null;
+    const buckets =
+      domain === 'phonotactics'
+        ? [parser.phonotacticsConstraints || []]
+        : domain === 'info-structure'
+        ? [parser.infoStructConstraints || []]
+        : [
+            parser.hpsgAvmConstraints || [],
+            parser.phonotacticsConstraints || [],
+            parser.infoStructConstraints || []
+          ];
+    for (const list of buckets) {
+      const hit = list.find((c) => c.id === constraintId);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function buildInspectDocForViolation(violation, cl, parser, scopeKey) {
+    const S = window.VisualSyntaxSchema;
+    if (!S) return null;
+
+    const domain = violation?.domain || 'grammar';
+    const constraint = findConstraintById(parser, violation?.constraintId, domain);
+    const allSaved = [...(cl?.syntaxDocuments || []), ...(parser?.syntaxDocuments || [])];
+
+    if (constraint?.sourceDocId) {
+      const saved = allSaved.find((d) => d.id === constraint.sourceDocId);
+      if (saved) return S.deepClone(saved);
+    }
+
+    const rows = [];
+    if (domain === 'phonotactics') {
+      if (constraint?.syllableTemplate) rows.push({ attr: 'PHON|SYLL', valType: 'atom', value: constraint.syllableTemplate });
+      if (constraint?.onsetConstraint) rows.push({ attr: 'PHON|ONSET', valType: 'atom', value: constraint.onsetConstraint });
+      if (constraint?.codaConstraint) rows.push({ attr: 'PHON|CODA', valType: 'atom', value: constraint.codaConstraint });
+      if (constraint?.harmonyRule) rows.push({ attr: 'PHON|HARMONY', valType: 'atom', value: constraint.harmonyRule });
+      if (!rows.length) rows.push({ attr: 'PHON|SYLL', valType: 'atom', value: '(C)V(C)' });
+    } else if (domain === 'info-structure') {
+      const role = constraint?.role || 'FOCUS';
+      rows.push({ attr: `INFO-STR|${role}`, valType: 'atom', value: '+', tag: '2' });
+      if (constraint?.requiresSlashBinding) rows.push({ attr: 'NONLOCAL|INHER|SLASH', valType: 'list', value: '{ [2] }' });
+      if (constraint?.requiredProsody) rows.push({ attr: 'PHON|PROSODY', valType: 'atom', value: constraint.requiredProsody });
+    } else {
+      if (constraint?.avm?.rows?.length) {
+        rows.push(...constraint.avm.rows);
+      } else {
+        if (constraint?.headValue || constraint?.targetPos) {
+          rows.push({ attr: 'SYNSEM|LOC|CAT|HEAD', valType: 'atom', value: constraint.headValue || String(constraint.targetPos).toLowerCase() });
+        }
+        if (constraint?.requiredFeatures?.length) {
+          rows.push({ attr: 'FEATURES', valType: 'list', value: `< ${constraint.requiredFeatures.join(', ')} >` });
+        }
+        if (constraint?.requiredStemName) {
+          rows.push({ attr: 'STEM', valType: 'atom', value: constraint.requiredStemName });
+        }
+      }
+    }
+
+    const rootNode = S.createNode({
+      id: `viol-node-${Date.now()}`,
+      label: constraint?.name || violation?.constraintName || 'Violated HPSG Constraint',
+      hpsgRole: 'Constraint',
+      avm: S.createAvm(
+        domain === 'phonotactics' ? 'phon-constraint' : domain === 'info-structure' ? 'info-str-constraint' : (constraint?.avm?.type || 'sign'),
+        rows
+      )
+    });
+
+    return S.createDocument({
+      id: constraint?.sourceDocId || S.nextId('sdoc'),
+      title: constraint?.name || violation?.constraintName || 'Violated Constraint',
+      formalism: 'hpsg',
+      scopeKey,
+      languageCode: parser?.languageCode || cl?.parserCode || '',
+      rootId: rootNode.id,
+      nodes: [rootNode],
+      edges: [],
+      constraintMeta: S.createConstraintMeta({
+        isConstraint: true,
+        domain,
+        operator: constraint?.operator || 'REQUIRE',
+        name: constraint?.name || violation?.constraintName || '',
+        targetPos: constraint?.targetPos || null,
+        requiredFeatures: constraint?.requiredFeatures || [],
+        requiredStemName: constraint?.requiredStemName || null,
+        phonotacticPattern: constraint?.pattern || '',
+        infoStructRole: constraint?.role || '',
+        repairHint: violation?.repairHint || constraint?.repairHint || ''
+      })
+    });
+  }
+
+  function renderGuardrailBannerHtml(report, sourceKey) {
+    if (!report) return '';
+    const viols = Array.isArray(report.violations) ? report.violations : [];
+    const activeTotal = report.activeCounts?.total ??
+      ((report.activeCounts?.grammar || 0) +
+       (report.activeCounts?.phonotactics || 0) +
+       (report.activeCounts?.infoStructure || 0));
+    const passed = report.passed !== false && viols.length === 0;
+
+    if (passed) {
+      return `
+        <div style="margin-bottom:6px;padding:5px 8px;border-radius:4px;background:#dcfce7;color:#166534;border:1px solid #86efac;font-family:sans-serif;font-size:11px;white-space:normal;">
+          ✅ <strong>HPSG Guardrails Passed</strong> (${activeTotal} active: ${report.activeCounts?.grammar ?? 0} gram • ${report.activeCounts?.phonotactics ?? 0} phon • ${report.activeCounts?.infoStructure ?? 0} info-str)
+        </div>
+      `;
+    }
+
+    return `
+      <div style="margin-bottom:6px;padding:6px 8px;border-radius:4px;background:#fef2f2;color:#991b1b;border:1px solid #fca5a5;font-family:sans-serif;font-size:11px;white-space:normal;">
+        <div style="font-weight:700;margin-bottom:4px;">⚠️ HPSG Guardrail Violations (${viols.length} failed / ${activeTotal} active)</div>
+        ${viols
+          .map(
+            (v, idx) => `
+          <div style="margin-bottom:4px;line-height:1.35;">
+            <span class="pill" style="font-size:9.5px;background:#fee2e2;color:#991b1b;">${escapeHtml((v.domain || 'grammar').toUpperCase())}</span>
+            <strong>${escapeHtml(v.constraintName || v.constraintId || 'Constraint')}:</strong>
+            ${escapeHtml(v.message)}
+            ${v.repairHint ? `<em style="color:#7f1d1d;"> (Hint: ${escapeHtml(v.repairHint)})</em>` : ''}
+            <a href="#inspect-constraint-${idx}" class="ai-inspect-viol" data-src="${escapeHtml(sourceKey)}" data-vidx="${idx}" style="margin-left:6px;color:#1d4ed8;font-weight:700;text-decoration:underline;cursor:pointer;">🌳 Inspect Violated Constraint in Visual Syntax Creator</a>
+          </div>`
+          )
+          .join('')}
+      </div>
+    `;
   }
 
   function renderAiAgentTab(body, outerContainer, cl, parser, callbacks = {}) {
@@ -43,10 +192,14 @@ window.ConlangAiStudioUI = (() => {
     const ttlBody = window.StudioOnto?.exportTurtle?.() || '';
     const activeNatCode = cl._natLangCode || cl.languageCode || parserCode || 'yua';
     const natProf = bridge.getNaturalLanguageProfile(activeNatCode);
+    const grCounts = getActiveGuardrailCounts(parser);
 
     const agentHistory = getHistory(scopeKey);
     const lastConlangTurn = lastTurnByScope.get(scopeKey) || null;
     const lastNatLangTurn = lastNatTurnByLang.get(activeNatCode) || null;
+
+    const conlangGrReport = lastConlangTurn?.guardrailReport || lastConlangTurn?.verified?.guardrailReport || lastConlangTurn?.verified?.parseRes?.guardrailReport || null;
+    const natGrReport = lastNatLangTurn?.guardrailReport || lastNatLangTurn?.fstCheck?.guardrailReport || null;
 
     body.innerHTML = `
       <div class="card" style="border-left:4px solid #0ea5e9;margin-bottom:10px;">
@@ -56,7 +209,8 @@ window.ConlangAiStudioUI = (() => {
             <div style="font-size:11.5px;color:var(--muted);">
               Code: <span class="pill">${escapeHtml(parserCode)}</span> •
               Scope: <span class="mono">${escapeHtml(scopeKey)}</span> •
-              Two-Tier Context Budget • Pending Proposals: <strong>${proposals.length}</strong>
+              HPSG Guardrails: <span class="pill" title="Grammatical: ${grCounts.grammar}, Phonotactic: ${grCounts.phonotactics}, Info-Structure: ${grCounts.infoStructure}">⚖️ ${grCounts.total} Active (${grCounts.grammar}G / ${grCounts.phonotactics}P / ${grCounts.infoStructure}I)</span> •
+              Pending Proposals: <strong>${proposals.length}</strong>
             </div>
           </div>
           <div class="row" style="gap:6px;flex-wrap:wrap;font-size:11.5px;">
@@ -79,9 +233,9 @@ window.ConlangAiStudioUI = (() => {
           <button type="button" class="btn" id="ai-qa-run" ${busy ? 'disabled' : ''}>${busy ? 'Running...' : '▶ Generate & Verify'}</button>
         </div>
 
-        <div id="ai-qa-result" class="mono" style="padding:8px 10px;background:var(--table-bg);border:1px solid var(--card-border);border-radius:4px;font-size:11.5px;white-space:pre-wrap;max-height:220px;overflow:auto;">${
+        <div id="ai-qa-result" class="mono" style="padding:8px 10px;background:var(--table-bg);border:1px solid var(--card-border);border-radius:4px;font-size:11.5px;white-space:pre-wrap;max-height:260px;overflow:auto;">${
           lastConlangTurn
-            ? escapeHtml(JSON.stringify({
+            ? `${renderGuardrailBannerHtml(conlangGrReport, 'conlang')}${escapeHtml(JSON.stringify({
                 parserCode,
                 scopeKey,
                 utterance: lastConlangTurn.utterance,
@@ -89,9 +243,12 @@ window.ConlangAiStudioUI = (() => {
                 morphemes: lastConlangTurn.verified?.morphemeLine,
                 gloss: lastConlangTurn.verified?.glossLine,
                 unknownTokens: lastConlangTurn.verified?.unknownTokens,
+                guardrailPassed: conlangGrReport ? conlangGrReport.passed : true,
+                guardrailViolations: conlangGrReport?.violations?.length || 0,
+                attempts: lastConlangTurn.attempts || 1,
                 queuedProposals: (lastConlangTurn.queuedProposals || []).length,
                 contextStats: lastConlangTurn.contextStats
-              }, null, 2))
+              }, null, 2))}`
             : 'No verified conlang turn yet.'
         }</div>
       </div>
@@ -141,12 +298,44 @@ window.ConlangAiStudioUI = (() => {
             <input id="nat-prompt" placeholder="Prompt or text fragment to parse..." style="flex:1;min-width:170px;" />
             <button type="button" class="btn" id="nat-run" style="padding:4px 8px;font-size:11px;">▶ Run</button>
           </div>
-          <div class="mono" style="padding:8px 10px;background:var(--table-bg);border:1px solid var(--card-border);border-radius:4px;font-size:11.5px;white-space:pre-wrap;max-height:170px;overflow:auto;">${
-            lastNatLangTurn ? escapeHtml(JSON.stringify(lastNatLangTurn, null, 2)) : 'Train samples or run a fragment parse.'
+          <div id="nat-run-result" class="mono" style="padding:8px 10px;background:var(--table-bg);border:1px solid var(--card-border);border-radius:4px;font-size:11.5px;white-space:pre-wrap;max-height:210px;overflow:auto;">${
+            lastNatLangTurn
+              ? `${renderGuardrailBannerHtml(natGrReport, 'natural')}${escapeHtml(JSON.stringify(lastNatLangTurn, null, 2))}`
+              : 'Train samples or run a fragment parse.'
           }</div>
         </div>
       </div>
     `;
+
+    // Wire one-click "Inspect Violated Constraint in Visual Syntax Creator" links
+    body.querySelectorAll('.ai-inspect-viol').forEach((link) => {
+      link.onclick = (e) => {
+        e.preventDefault();
+        const src = link.dataset.src;
+        const vIdx = Number(link.dataset.vidx);
+        const report = src === 'natural' ? natGrReport : conlangGrReport;
+        const violation = report?.violations?.[vIdx];
+        if (!violation) return;
+
+        const doc = buildInspectDocForViolation(violation, cl, parser, scopeKey);
+        if (callbacks.onInspectConstraint) {
+          callbacks.onInspectConstraint(doc, violation);
+        } else if (window.VisualSyntaxStudio?.openModal && doc) {
+          window.VisualSyntaxStudio.openModal({
+            workspaceType: src === 'natural' ? 'language' : 'conlang',
+            scopeKey,
+            targetObject: cl,
+            parser,
+            initialDoc: doc,
+            onConstraintCompiled: () => {
+              callbacks.persistParser?.(cl, parser);
+              callbacks.onParserChanged?.();
+              renderAiAgentTab(body, outerContainer, cl, parser, callbacks);
+            }
+          });
+        }
+      };
+    });
 
     if (agentBridge && window.AiAgentUI?.render) {
       window.AiAgentUI.render(body.querySelector('#ai-agent-bridge-host'), {
